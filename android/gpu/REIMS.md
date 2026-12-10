@@ -1628,3 +1628,17 @@ Changes, Gunyah:
   Not seen directly: the next log's "posting an access took" says.
 - The engine's own memory is locked as it is touched (HV_GUNYAH_MLOCK=1; mlockall with MCL_ONFAULT; no file of the
   disks is mapped, the Mac's RAM is pinned already).
+
+0.3.129 (2026-12-10, test): metal2vulkan v0.2.0 (d9236a8, 2026-11-15) under reims-vgpu dae3e6b, from eac9da3
+(2026-11-07). Type-checked as the ported tree on Linux; not run on the tablet.
+- reims-vgpu itself cannot move. The commit after dae3e6b (110b536, 2026-11-07) deletes Apple's paravirtual GPU
+  protocol: later revisions speak only to reims-vgpu's own PCI device, through drivers their firmware (Ambrosia)
+  loads into macOS. Following them means that device and those drivers in Henge, not a pin.
+- `reims_m2v_0_2_0.patch`: what reims-vgpu changed for that runtime, on dae3e6b.
+- The port's scripts for it: m2v_no_host_import.py is smaller (the runtime stands without
+  VK_EXT_external_memory_host itself where it imports dma-bufs; kept: copies where it imports neither, and the
+  M2V_DMABUF_INPLACE gate), m2v_dma_buf_checks.py and reims_dma_buf_kept.py follow DmaBufChunk's file and offset,
+  m2v_unordered_fetch.py drops two flags the runtime now sets by the device's own access, m2v_copy_in_used.py is
+  the merges' cost line alone. The refusal of a colour attachment stays an NSError here, where reims-vgpu dies of
+  those Metal's validation ends the process on.
+- The shader cache starts over: the first start translates every shader again.

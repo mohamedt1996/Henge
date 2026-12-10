@@ -1,0 +1,495 @@
+reims-vgpu dae3e6b on metal2vulkan v0.2.0 (d9236a8), for build.sh: reims-vgpu's own moves to that
+runtime (its commits debf26e, 7c38a9d and 39caa09, and the parts of 831ce5e and c3ed478 that this
+revision meets), and the closures of CommandQueue::with_vk_queue, which take the VkDevice too.
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu.
+
+diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
+index f130174e5..866adda23 100644
+--- a/crates/reims-vgpu-vulkan/src/answer.rs
++++ b/crates/reims-vgpu-vulkan/src/answer.rs
+@@ -1303,7 +1303,7 @@ pub fn created_or_decided<T>(
+ /// is placed; a kind whose answer the runtime states is Metal's (`rt::Exactness::Exact`: a
+ /// performance or validity kind) or one of Metal's where Metal's own is not one value
+ /// (`rt::Exactness::OneOfMetals`) is placed by that statement.
+-pub const DIES: [rt::Degradation; 140] = [
++pub const DIES: [rt::Degradation; 138] = [
+     rt::Degradation::ReleasedCommandState,
+     rt::Degradation::TwoPlaneTextureCopy,
+     rt::Degradation::TwoPlaneBufferBlit,
+@@ -1390,8 +1390,6 @@ pub const DIES: [rt::Degradation; 140] = [
+     rt::Degradation::HeapTextureLargerThanMetal,
+     rt::Degradation::HostDeallocatorDelayed,
+     rt::Degradation::GroupedCompletion,
+-    rt::Degradation::DrawDroppedStillMaking,
+-    rt::Degradation::DispatchDroppedStillMaking,
+     rt::Degradation::DrawDroppedUnmade,
+     rt::Degradation::VisibilityCountPerColor,
+     rt::Degradation::ColorAttachmentGroups,
+@@ -2801,6 +2799,11 @@ mod tests {
+         //   leave unused made canonical and a bfloat code moved through `half`: each draw
+         //   announces `ExtendedRangeBitsKept`. A bfloat attachment's codes are values, so a draw in
+         //   a pass that loads and stores one dies first (`encode_render`'s `bfloat_loaded`).
++        // - `DontCareUnstoredLoad`: the texels a pass's draws read of an attachment it loads
++        //   `DontCare` and does not store, left to the driver's `DONT_CARE` load where the driver
++        //   is not measured to clear it no slower, where an M3's draws read zero or the clear
++        //   value. Metal leaves a `DontCare` load's contents undefined, and the pass keeps none of
++        //   the attachment's texels, as it stores none.
+         // - `DrawnDepthCopy`: a copy into a multisampled depth texture, or a pass's copies of a
+         //   separate depth texture through its scratch image, which a fragment-depth draw writes
+         //   where Metal copies the bytes: no copy of the device keeps a multisampled depth's
+@@ -2884,11 +2887,12 @@ mod tests {
+         //   writes 1, the AMD Radeon Pro 5300M and the Intel UHD Graphics 630 the samples that
+         //   passed, as the runtime records), so no one nonzero value is Metal's; 0 where none
+         //   passed, as Metal's.
+-        const PRECISION: [D; 12] = [
++        const PRECISION: [D; 13] = [
+             D::UncalibratedGpuTimes,
+             D::UntimedCommandBuffer,
+             D::GpuTimesFromHost,
+             D::DontCareLoadTiles,
++            D::DontCareUnstoredLoad,
+             D::ExtendedRangeBitsKept,
+             D::DrawnDepthCopy,
+             D::UnnamedShadowedTexture,
+diff --git a/crates/reims-vgpu-vulkan/src/awake.rs b/crates/reims-vgpu-vulkan/src/awake.rs
+index 4606a50cf..0d9268c72 100644
+--- a/crates/reims-vgpu-vulkan/src/awake.rs
++++ b/crates/reims-vgpu-vulkan/src/awake.rs
+@@ -322,7 +322,7 @@ impl Toucher {
+             .new_command_queue()
+             .map_err(|e| format!("no queue ({e:?})"))?;
+         // SAFETY: the closure keeps no handle and calls nothing.
+-        let family = unsafe { queue.with_vk_queue(|_, family| family) };
++        let family = unsafe { queue.with_vk_queue(|_, _, family| family) };
+         // SAFETY: the handles are used while `device`, which this object holds, lives; the
+         // objects made of them are this object's own, destroyed at its end.
+         let handles = unsafe { device.raw() };
+@@ -416,7 +416,7 @@ impl Toucher {
+         // is unsignalled.
+         let submitted = unsafe {
+             self.queue
+-                .with_vk_queue(|queue, _| vk_device.queue_submit(queue, &submit, fence))
++                .with_vk_queue(|_, queue, _| vk_device.queue_submit(queue, &submit, fence))
+         };
+         submitted.map_err(|e| format!("its submission was refused ({e})"))?;
+         self.pending = true;
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/caps.rs b/crates/reims-vgpu-vulkan/src/gpu/caps.rs
+index afdd34776..e0e393305 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/caps.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/caps.rs
+@@ -16,10 +16,12 @@
+ //!   (`Device::private_properties`), read from what the runtime acts on: its argument tables'
+ //!   entries, the texture sides and layers its descriptors take (Metal's, or the device's where
+ //!   they are fewer), its viewports, its threadgroup memory table and alignment, its rate maps'
+-//!   layers, the compile layer's threads per threadgroup, the linear and IOSurface alignment it
+-//!   places textures at, and whether it takes a buffer's attribute stride per bind
+-//!   (`supportsDynamicAttributeStride`: on every device, through the pipeline's static stride or
+-//!   vertex pulling where the device lacks `VK_EXT_extended_dynamic_state`): [`computed`];
++//!   layers, the compile layer's threads per threadgroup, the linear alignment at which the
++//!   device's images hold a texture over a buffer in place (the largest of the formats'), the
++//!   IOSurface alignment it places textures at, and whether it takes a buffer's attribute stride
++//!   per bind (`supportsDynamicAttributeStride`: on every device, through the pipeline's static
++//!   stride or vertex pulling where the device lacks `VK_EXT_extended_dynamic_state`):
++//!   [`computed`];
+ //! - **computed from documented facts** the runtime gives (its device's Vulkan description, the
+ //!   compile layer's `MetalDeviceProperties`), for the other private properties: [`computed`];
+ //! - **a stand-in** where no documented fact gives the answer, or where the runtime's answer is
+@@ -37,6 +39,7 @@
+ //! | `supportsFamily:` of Apple5 to Apple10, -1009 | yes, yes, yes, yes, yes, no, no | the runtime claims a family only where every row of Apple's table is exact, and claims none on MoltenVK. **Pending support** (below): what a family promises that the runtime refuses dies at its selector |
+ //! | `supportsExtendedXR10Formats` | yes | **pending support** (below): the runtime makes textures of the XR10 formats (550 to 555), in heaps too, and of format 84 (plane 1's view format of the two-plane XR10 textures, 550 and 551), reads and writes them in kernels, samples them in 2D and gathers 552 to 555 as floats, unswizzled and under the four swizzles of the texture or a view the tests read through (`rgbx`'s `XR_SWIZZLES`, which move, repeat, drop and replace channels; no other swizzle is measured), as Metal does on the M3 (`rgbx`'s `extended_range_textures_read_as_metals`), reads 552 and 554 through an argument buffer as Metal does, and samples and gathers them so as Metal does through a sampler of one filter and no mip filter, samples other textures through one as Metal does while one lives that the command does not reach, and dies, naming the runtime's refusal, at a command that samples or gathers one it reaches (names or makes resident) through an argument buffer otherwise (a sampler of a mip filter among them), or reads an `_sRGB` twin or a swizzled one so (`rgbx`'s `extended_range_textures_an_argument_buffer_holds_read_as_metals`), copies 550's and 551's colour words to and from the CPU and buffers as Metal does, and renders to one where the fragment function writes all of its channels or none. It blends a `half4` output, and a `float4` one, into one in the shader, by its model of Metal's blend, and reads one it blends by framebuffer fetch. The model holds without fast math, each product rounded to `half` as Metal's compiler does there (`encode_render`'s `float4_extended_range_blends_are_metals_here` and `half4_extended_range_blends_are_metals_without_fast_math` compare `float4` and `half4` outputs with Metal across passes, into each linear form and each `_sRGB` twin), and under fast math for an output each of whose lanes is a load; where Metal may round the blend's source otherwise, under fast math an output the function computes, or a module that names no math mode, the render state announces the output's kind: for a `half4` one `extended-range-blend-source`, which the device relays for its reach ([`crate::answer`]): a computed `half4` misses Metal's by one code of a channel at 13 of the 66 blended configurations the tests draw, at 130 to 483 of 4096 texels each (`half4_extended_range_blends_announce_their_source`); for a `float4` one `extended-range-float-blend-source`, which the runtime announces at each draw that binds the state's variant, where the draw dies (the state is made), where a computed `float4` missed Metal's at 17 of the 66 (`float4_extended_range_blends_die_naming_their_source`). The tests draw the 22 blends of `XR_BLENDS` into each linear form and the 8 of `XR_SRGB_BLENDS` into each `_sRGB` twin; without fast math, where the runtime also draws a blend by the blend colour under a difference, and any blend into an `_sRGB` twin, they draw those of `XR_CONSTANT_DIFFERENCES` into each form and the rest of `XR_BLENDS` into each twin as Metal does (`extended_range_blends_drawn_without_fast_math_alone_are_metals`), and into each form and twin six blends under write masks of one colour channel and of two as Metal does, and a function's two outputs into colour 0, unblended, storing the first output's values as Metal does, the second nowhere, and without fast math under six blends of the second source as Metal does (`extended_range_masked_blends_and_two_output_states_are_metals`); the others are not measured. A draw that blends into or reads an attachment an earlier draw of its pass may have written, or that its `Clear` left between two codes, reads the `half` values the runtime holds through a pass of one sample and one layer without a rasterization-rate map, as Metal's tile memory does, announcing nothing, so its blends in one pass are Metal's (`encode_render`'s `float4_extended_range_blends_are_metals_here`, `a_blend_onto_a_clear_between_codes_is_metals`); otherwise (another such pass, after an execution of render commands or a tile dispatch, where an earlier render pass instance of the pass wrote the attachment, or a draw whose pipeline has no shadowed form) it sees the codes the runtime stored, where Metal holds the value through the pass, which the runtime announces and the device relays (`extended-range-blends-stored-codes`). A multisampled render target of one resolves by the runtime's own resolve of its codes after the pass: `BGR10_XR`'s and `BGRA10_XR`'s colour as Metal's, an alpha within a code and an `_sRGB` twin's colour within 7 (`encode_render`'s `drawn_extended_range_samples_resolve_as_metals`), which the runtime announces and the device relays (`extended-range-resolve`). The runtime refuses the rest, which dies at its selector; among it a render target of one unblended under a mask of some of its channels, blended under fast math under a mask of one colour channel, by a factor of the second source, by the blend colour under a difference, into an `_sRGB` form beyond the blends the runtime measured, or a `float4` output into one but by a blend whose colour lanes take one term alone, or from an output other than four `half` or `float` lanes; a state of a function that returns two outputs into colour 0 (a second, index 1, as a blend of the second source reads), blended by factors of the second source under fast math (`ExtendedRangeBlend(DualSource)`); a gather of 550 or 551, or as halves; and 550's and 551's views of another format, mipmaps, textures over a buffer and copies of a layout it has not measured; a copy between two textures of 550 or 551 dies at its selector too, whose alpha plane the runtime copies otherwise than Metal ([`crate::gpu::encode_blit`]) |
+ //! | `supports_float16_bcubic_filtering` | yes | undocumented, unmeasured |
++//! | `minimumLinearTextureAlignmentForPixelFormat:` of `BGRA8Unorm`, and `minimumTextureBufferAlignmentForPixelFormat:` of each format a texture buffer takes ([`crate::gpu::identity`]) | 16 bytes, Metal's answer for every format a buffer backs (measured on the M3 Max and the M4), and the runtime's refusal of the others: a compressed, depth or stencil format, or one Metal describes none of ([`linear_alignment`]) | the runtime answers the alignment at which the device's images hold a texture over a buffer in place, at least Metal's (`Device::minimum_linear_texture_alignment_for_pixel_format`: 256 for most formats on RADV, 64 on lavapipe, 16 on MoltenVK), and the guest's frameworks lay out their linear textures and texture buffers by it: an answer stays as it was until the guests boot with the new one |
+ //! | `is_rgb10a2_gamma_supported` (key 8) | yes | **pending support** (below): the runtime holds no texture of `RGB10A2Unorm_sRGB` (586), which Metal makes, so it answers no on every device (`Device::private_properties`), and a texture of it dies where it is made (measured on the M3 Max, of `ShaderRead` usage and of `ShaderRead` and `RenderTarget`) |
+ //! | `is_large_mrt_supported`, `supports_conditional_load_store`, `supports_compute_compressed_texture_write` | yes, yes, no: Metal's answers, as the runtime records them (`PrivateAnswer::Metal`) | undocumented, unmeasured: the runtime has no answer of the device's for them |
+ //! | `supports_texture_2d_multisample_array` | yes | undocumented |
+@@ -405,6 +408,21 @@ fn gpu_core_count(name: &str, reported: Option<u32>, registry_id: u64) -> Option
+     count
+ }
+ 
++/// Metal's `minimumLinearTextureAlignmentForPixelFormat:` on an Apple GPU, the M3 Max's and the
++/// M4's, for every pixel format a buffer backs: a stand-in (the module's table).
++const METAL_LINEAR_ALIGNMENT: u64 = 16;
++
++/// `minimumLinearTextureAlignmentForPixelFormat:` of `pf` as this platform answers it, a stand-in
++/// (the module's table): [`METAL_LINEAR_ALIGNMENT`] for each format the runtime's query answers,
++/// and the runtime's refusal of the others (`Invalid`, `BufferTextureProblem::NotLinear`: a
++/// compressed, depth or stencil format, or one Metal describes none of, at which Metal's query
++/// asserts). The runtime's own answer, the device's, is not taken.
++pub(crate) fn linear_alignment(device: &rt::Device, pf: PixelFormat) -> Result<u64, rt::Error> {
++    device
++        .minimum_linear_texture_alignment_for_pixel_format(pf)
++        .map(|_| METAL_LINEAR_ALIGNMENT)
++}
++
+ /// `heapBufferSizeAndAlignWithLength:options:` of (`length`, `options`).
+ fn heap_buffer_size_and_align(
+     device: &rt::Device,
+@@ -465,7 +483,7 @@ pub fn read(device: &rt::Device, registry_id: u64, page_size: u64) -> Arc<Device
+         min_linear_alignment_bgra8: send(
+             "minimumLinearTextureAlignmentForPixelFormat:",
+             Policy::Caught,
+-            || props.minimum_linear_texture_alignment_for_pixel_format(PixelFormat::BGRA8Unorm),
++            || linear_alignment(device, PixelFormat::BGRA8Unorm),
+         ),
+     })
+ }
+@@ -516,10 +534,10 @@ mod tests {
+     }
+ 
+     /// Every count but four, and `supportsDynamicAttributeStride`, is the runtime's answer on
+-    /// the device, read from what it acts on (`Device::private_properties`); the others are the
+-    /// module's stand-ins, this platform's own (`gpuCoreCount`, predication, buffers and heaps
+-    /// over address ranges and surfaces) or computed from the compile layer, each where its row
+-    /// says
++    /// the device, read from what it acts on (`Device::private_properties`), no more than Metal's
++    /// but for an alignment, at least Metal's; the others are the module's stand-ins, this
++    /// platform's own (`gpuCoreCount`, predication, buffers and heaps over address ranges and
++    /// surfaces) or computed from the compile layer, each where its row says
+     #[test]
+     fn private_properties_are_the_runtimes_where_it_answers_them() {
+         use rt::PrivateCount as C;
+@@ -567,11 +585,23 @@ mod tests {
+             };
+             let answer = private.count(property);
+             assert_eq!(Some(ours), answer.value(), "{}", property.selector());
+-            assert!(
+-                ours <= answer.metal(),
+-                "{}: past Metal's",
+-                property.selector()
+-            );
++            // A linear alignment is the device's images' (256 on RADV), past Metal's 16.
++            if matches!(
++                property,
++                C::DeviceLinearTextureAlignmentBytes | C::LinearTextureAlignmentBytes
++            ) {
++                assert!(
++                    ours >= answer.metal(),
++                    "{}: below Metal's",
++                    property.selector()
++                );
++            } else {
++                assert!(
++                    ours <= answer.metal(),
++                    "{}: past Metal's",
++                    property.selector()
++                );
++            }
+         }
+         assert_eq!(
+             Some(caps.flags.supports_dynamic_attribute_stride),
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/identity.rs b/crates/reims-vgpu-vulkan/src/gpu/identity.rs
+index d1dd917cc..aa7e50297 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/identity.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/identity.rs
+@@ -6,9 +6,11 @@
+ //!   `maxBufferLength`, the argument-buffer and read-write texture tiers,
+ //!   `supports32BitFloatFiltering`), `sparseTileSizeInBytes`, each format's sparse tiles,
+ //!   `supportsFamily:`, `supportsVertexAmplificationCount:` and
+-//!   `supportsRasterizationRateMapWithLayerCount:`, and, for
+-//!   `minimumTextureBufferAlignmentForPixelFormat:`, its
+-//!   `minimumLinearTextureAlignmentForPixelFormat:`, which Metal answers alike (measured);
++//!   `supportsRasterizationRateMapWithLayerCount:`;
++//! - **a stand-in**, [`crate::gpu::caps`]' (its table), for
++//!   `minimumTextureBufferAlignmentForPixelFormat:`: `minimumLinearTextureAlignmentForPixelFormat:`
++//!   as this platform answers it ([`crate::gpu::caps::linear_alignment`]), which Metal answers
++//!   alike (measured);
+ //! - **the runtime's audit of a feature row** of Apple's tables, in the Apple9 column, which lists
+ //!   every row read here, as [`crate::gpu::caps`]' SIMD flags are read ([`ROWS`]): a getter is yes
+ //!   where the row its feature is is exact on the device;
+@@ -165,10 +167,11 @@ fn sparse_page(page: i64) -> Option<rt::SparsePageSize> {
+ }
+ 
+ /// The answers of `format` [`FormatAnswers`] holds: the runtime's sparse tiles, and, of a format
+-/// Metal answers it of ([`TEXTURE_BUFFER_FORMATS`]), the alignment of its texture buffers: the
+-/// runtime's `minimumLinearTextureAlignmentForPixelFormat:`, which Metal answers alike for
+-/// every format of the SDK (measured, an M3 Max under macOS 27.2). `None` for a format the
+-/// runtime has no enumerator of.
++/// Metal answers it of ([`TEXTURE_BUFFER_FORMATS`]), the alignment of its texture buffers:
++/// `minimumLinearTextureAlignmentForPixelFormat:` as this platform answers it, a stand-in
++/// ([`crate::gpu::caps::linear_alignment`]), which Metal answers alike for every format of the
++/// SDK (measured, an M3 Max under macOS 27.2). `None` for a format the runtime has no enumerator
++/// of.
+ fn format_answers(device: &rt::Device, format: u64) -> FormatAnswers {
+     let Some(pf) = runtime_pixel_format(format) else {
+         return FormatAnswers {
+@@ -178,12 +181,7 @@ fn format_answers(device: &rt::Device, format: u64) -> FormatAnswers {
+     };
+     let texture_buffer_alignment = TEXTURE_BUFFER_FORMATS
+         .contains(&format)
+-        .then(|| {
+-            device
+-                .properties()
+-                .minimum_linear_texture_alignment_for_pixel_format(pf)
+-                .ok()
+-        })
++        .then(|| crate::gpu::caps::linear_alignment(device, pf).ok())
+         .flatten();
+     let mut tiles = [[0; 3]; 9];
+     let pairs = SPARSE_SAMPLE_COUNTS
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs b/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs
+index ac7939f70..055a3d267 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs
+@@ -625,8 +625,10 @@ struct Pool {
+     /// Whether a first use made it, which Metal keeps for good.
+     kept: bool,
+     /// The runtime's reservations of its range (`rt::Device::reserve_address_pool`), one on each
+-    /// device a buffer lies in it on, which those buffers' holds keep ([`Placing::pool_slot`]).
+-    reserved: Vec<Weak<rt::AddressPool>>,
++    /// device a buffer lies in it on, which those buffers' holds keep ([`Placing::pool_slot`]),
++    /// each beside the device it was made through, named by the address of its properties
++    /// ([`Pool::reservation`]).
++    reserved: Vec<(Weak<rt::AddressPool>, usize)>,
+ }
+ 
+ impl Pool {
+@@ -650,19 +652,23 @@ impl Pool {
+     /// A device is one runtime device, not one physical device: each has a space of its own,
+     /// and refuses a slot of another's reservation (`ForeignObject`). Their buffers' holds keep
+     /// them, so a device keeps its reservation while a buffer of it lies in the pool, and none
+-    /// after; a live reservation keeps its device, so the address of the device's properties
+-    /// names it alone.
++    /// after. A reservation is named by the address of the properties of the device it was made
++    /// through, the platform's handle, which every clone of that handle answers: a live
++    /// reservation holds a handle of its device's generation, which keeps that device and its
++    /// properties where they are, so the address names it alone. The reservation's own device
++    /// (`rt::AddressPool::device`) is that generation's handle, whose properties are a copy of
++    /// its own at another address.
+     fn reservation(&mut self, device: &rt::Device) -> Result<Arc<rt::AddressPool>, rt::Error> {
+-        self.reserved.retain(|reserved| reserved.strong_count() > 0);
+-        let live = (self.reserved.iter()).filter_map(Weak::upgrade);
+-        let mut of_device =
+-            live.filter(|r| std::ptr::eq(r.device().properties(), device.properties()));
+-        if let Some(reserved) = of_device.next() {
++        let named = std::ptr::from_ref(device.properties()).addr();
++        self.reserved
++            .retain(|(reserved, _)| reserved.strong_count() > 0);
++        let live = (self.reserved.iter()).filter(|&&(_, of)| of == named);
++        if let Some(reserved) = live.filter_map(|(reserved, _)| reserved.upgrade()).next() {
+             return Ok(reserved);
+         }
+         let at = rt::AddressPlacement::At(rt::GpuAddress(self.held.address()));
+         let reserved = Arc::new(device.reserve_address_pool(at, POOL_BYTES)?);
+-        self.reserved.push(Arc::downgrade(&reserved));
++        self.reserved.push((Arc::downgrade(&reserved), named));
+         Ok(reserved)
+     }
+ 
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs b/crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs
+index 2ddf45667..f13622b24 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs
+@@ -415,7 +415,8 @@ pub(crate) fn of_pages(
+     let made = cut.iter().map(|chunk| {
+         let fd = create(device, chunk)?;
+         Ok(DmaBufChunk {
+-            fd,
++            file: Arc::new(fd),
++            offset: 0,
+             length: chunk.iter().map(|r| r.length).sum(),
+         })
+     });
+diff --git a/crates/reims-vgpu-vulkan/src/platform.rs b/crates/reims-vgpu-vulkan/src/platform.rs
+index 69c9fbfe5..6a125e6c4 100644
+--- a/crates/reims-vgpu-vulkan/src/platform.rs
++++ b/crates/reims-vgpu-vulkan/src/platform.rs
+@@ -409,12 +409,16 @@ pub(crate) fn device_options() -> &'static rt::DeviceOptions {
+ /// texels it held before the pass, as Apple's GPU leaves them, rendered through a backing its
+ /// command queue keeps, where the default stores it as the driver stores it, announcing
+ /// `dont-care-store` where that is not Metal's own (`dont_care_colors`,
+-/// `DontCareColorPolicy::Kept`). [`EXACT_ALL`] names every one. The
+-/// policy's `completion` and `heap_compression` are no names of these: every device takes their
+-/// exact forms ([`exact_policy`]). The rest of Metal's values the runtime answers with the
+-/// device's own arithmetic, sampling and conversions, each difference a precision note it
+-/// records, with no exact form to name.
+-pub const EXACT_FORMS: [&str; 8] = [
++/// `DontCareColorPolicy::Kept`), and an attachment a pass loads `DontCare` and does not store
++/// cleared wherever the pass's draws reach it, so they read zero or the clear value, as Metal's
++/// draws read, where the default leaves it to the driver's `DONT_CARE` load on a driver not
++/// measured to clear it no slower, announcing `dont-care-unstored-load`
++/// (`unstored_dont_care_loads`, `UnstoredDontCarePolicy::Cleared`). [`EXACT_ALL`] names every
++/// one. The policy's `completion` and `heap_compression` are no names of these: every device
++/// takes their exact forms ([`exact_policy`]). The rest of Metal's values the runtime answers
++/// with the device's own arithmetic, sampling and conversions, each difference a precision note
++/// it records, with no exact form to name.
++pub const EXACT_FORMS: [&str; 9] = [
+     "batch_order",
+     "host_page_textures",
+     "half_chains",
+@@ -423,6 +427,7 @@ pub const EXACT_FORMS: [&str; 8] = [
+     "extended_range_blits",
+     "queue_sharing",
+     "dont_care_colors",
++    "unstored_dont_care_loads",
+ ];
+ 
+ /// The name `REIMS_VGPU_EXACT` takes for the runtime's `DevicePolicy::exact_answers()`: every
+@@ -447,7 +452,12 @@ pub const EXACT_ALL: &str = "all";
+ /// `heapTextureSizeAndAlignWithDescriptor:` answers the guest (on the Iris Xe, 0x4100 bytes at
+ /// 0x10000 for a 64x64 `BGRA8Unorm` texture, where the uncompressed one answers 0x4080 at 0x1000,
+ /// and Metal 0x4080 at 0x80), and a write through a buffer or texture over its bytes may not show
+-/// in its texels. Each field of [`EXACT_FORMS`] that `exact`, `REIMS_VGPU_EXACT`'s comma-separated
++/// in its texels. Its in-place YCbCr reads are always the exact form as well, with no switch: a
++/// function that reads a `YCBCR8_420_2P` or `YCBCR10_420_2P` texture's planes in place, on a
++/// device whose memory is the host's, converts and filters every tap as Metal does
++/// (`YCbCrInPlacePolicy::Exact`), where the runtime's default samples by Vulkan's Y'CbCr model in
++/// the device's arithmetic, outside the bound of Metal's answers `gpu::ycbcr::sampling`'s tests
++/// hold. Each field of [`EXACT_FORMS`] that `exact`, `REIMS_VGPU_EXACT`'s comma-separated
+ /// list, names takes the runtime's exact form too, and [`EXACT_ALL`] every such form:
+ /// `batch_order`'s barriers between batches, `host_page_textures`' copies of each sampled texture
+ /// over the guest's pages at each command buffer's first use, and `half_chains`' rounding at
+@@ -460,11 +470,13 @@ fn exact_policy(exact: Option<&str>) -> metal2vulkan::device::DevicePolicy {
+     use metal2vulkan::device::{
+         BatchOrderPolicy, CompletionPolicy, DevicePolicy, DontCareColorPolicy,
+         ExtendedRangeBlitPolicy, HalfChainPolicy, HeapCompressionPolicy, HostPageTexturePolicy,
+-        PipelineWaitPolicy, QueueSharingPolicy, WideLinePolicy,
++        PipelineWaitPolicy, QueueSharingPolicy, UnstoredDontCarePolicy, WideLinePolicy,
++        YCbCrInPlacePolicy,
+     };
+     let mut policy = DevicePolicy::default();
+     policy.completion = CompletionPolicy::Exact;
+     policy.heap_compression = HeapCompressionPolicy::Uncompressed;
++    policy.ycbcr_in_place_reads = YCbCrInPlacePolicy::Exact;
+     for name in (exact.unwrap_or_default().split(',').map(str::trim)).filter(|n| !n.is_empty()) {
+         match name {
+             EXACT_ALL => policy = policy.exact_answers(),
+@@ -478,6 +490,9 @@ fn exact_policy(exact: Option<&str>) -> metal2vulkan::device::DevicePolicy {
+             }
+             "queue_sharing" => policy.queue_sharing = QueueSharingPolicy::PerQueue,
+             "dont_care_colors" => policy.dont_care_colors = DontCareColorPolicy::Kept,
++            "unstored_dont_care_loads" => {
++                policy.unstored_dont_care_loads = UnstoredDontCarePolicy::Cleared;
++            }
+             other => {
+                 let line = format!(
+                     "reims-vgpu: REIMS_VGPU_EXACT names {other:?}, none of {EXACT_ALL}, {}: \
+@@ -771,24 +786,27 @@ pub(crate) mod tests {
+     }
+ 
+     /// Without `REIMS_VGPU_EXACT` the device policy is the runtime's default, its native forms,
+-    /// but for its exact completion and uncompressed heap textures, which every device takes and
+-    /// no name selects; each name of `EXACT_FORMS` takes that field's exact form alone, in any
+-    /// order, spaces around a name ignored; `all` takes the runtime's `exact_answers()`, every
+-    /// one; another name, `completion`, `heap_compression` and `sampling` among them, changes
+-    /// nothing
++    /// but for its exact completion, uncompressed heap textures and exact in-place YCbCr reads,
++    /// which every device takes and no name selects; each name of `EXACT_FORMS` takes that
++    /// field's exact form alone, in any order, spaces around a name ignored; `all` takes the
++    /// runtime's `exact_answers()`, every one; another name, `completion`, `heap_compression`,
++    /// `ycbcr_in_place_reads` and `sampling` among them, changes nothing
+     #[test]
+     fn reims_vgpu_exact_names_the_policys_exact_forms() {
+         use metal2vulkan::device::{
+             BatchOrderPolicy, CompletionPolicy, DevicePolicy, DontCareColorPolicy,
+             ExtendedRangeBlitPolicy, HalfChainPolicy, HeapCompressionPolicy, HostPageTexturePolicy,
+-            PipelineWaitPolicy, QueueSharingPolicy, WideLinePolicy,
++            PipelineWaitPolicy, QueueSharingPolicy, UnstoredDontCarePolicy, WideLinePolicy,
++            YCbCrInPlacePolicy,
+         };
+         let runtimes = DevicePolicy::default();
+         assert_eq!(runtimes.completion, CompletionPolicy::Grouped);
+         assert_eq!(runtimes.heap_compression, HeapCompressionPolicy::Compressed);
++        assert_eq!(runtimes.ycbcr_in_place_reads, YCbCrInPlacePolicy::Model);
+         let mut fast = runtimes;
+         fast.completion = CompletionPolicy::Exact;
+         fast.heap_compression = HeapCompressionPolicy::Uncompressed;
++        fast.ycbcr_in_place_reads = YCbCrInPlacePolicy::Exact;
+         assert_eq!(fast.batch_order, BatchOrderPolicy::Ends);
+         assert_eq!(fast.host_page_textures, HostPageTexturePolicy::InPlace);
+         assert_eq!(fast.half_chains, HalfChainPolicy::AtExits);
+@@ -797,6 +815,7 @@ pub(crate) mod tests {
+         assert_eq!(fast.extended_range_blits, ExtendedRangeBlitPolicy::Kept);
+         assert_eq!(fast.queue_sharing, QueueSharingPolicy::Adaptive);
+         assert_eq!(fast.dont_care_colors, DontCareColorPolicy::Driver);
++        assert_eq!(fast.unstored_dont_care_loads, UnstoredDontCarePolicy::Driver);
+         for unchanged in [
+             None,
+             Some(""),
+@@ -805,13 +824,14 @@ pub(crate) mod tests {
+             Some("padded_reads"),
+             Some("completion"),
+             Some("heap_compression"),
++            Some("ycbcr_in_place_reads"),
+             Some("sampling"),
+         ] {
+             assert_eq!(exact_policy(unchanged), fast, "{unchanged:?}");
+         }
+         let one = |name| exact_policy(Some(name));
+         type Set = fn(&mut DevicePolicy);
+-        let alone: [(&str, Set); 8] = [
++        let alone: [(&str, Set); 9] = [
+             ("batch_order", |p| p.batch_order = BatchOrderPolicy::Exact),
+             ("host_page_textures", |p| {
+                 p.host_page_textures = HostPageTexturePolicy::Shadow;
+@@ -832,6 +852,9 @@ pub(crate) mod tests {
+             ("dont_care_colors", |p| {
+                 p.dont_care_colors = DontCareColorPolicy::Kept;
+             }),
++            ("unstored_dont_care_loads", |p| {
++                p.unstored_dont_care_loads = UnstoredDontCarePolicy::Cleared;
++            }),
+         ];
+         assert_eq!(alone.map(|(name, _)| name), EXACT_FORMS);
+         let mut every = fast;
+@@ -843,7 +866,7 @@ pub(crate) mod tests {
+             set(&mut every);
+         }
+         let named = " half_chains,wide_lines,pipeline_waits,host_page_textures , batch_order,\
+-                     queue_sharing,extended_range_blits,dont_care_colors";
++                     queue_sharing,extended_range_blits,dont_care_colors,unstored_dont_care_loads";
+         assert_eq!(exact_policy(Some(named)), every);
+         assert_eq!(exact_policy(Some(&EXACT_FORMS.join(","))), every);
+         assert_eq!(one(EXACT_ALL), fast.exact_answers());
+diff --git a/crates/reims-vgpu-vulkan/src/swapchain.rs b/crates/reims-vgpu-vulkan/src/swapchain.rs
+index 8067f1a86..843938e18 100644
+--- a/crates/reims-vgpu-vulkan/src/swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/swapchain.rs
+@@ -645,7 +645,7 @@ impl Swapchain {
+             reason
+         };
+         // SAFETY: the closure only reads the family; it submits nothing.
+-        let family = unsafe { present.with_vk_queue(|_, family| family) };
++        let family = unsafe { present.with_vk_queue(|_, _, family| family) };
+         // SAFETY: `surface` and `physical` are live, of one instance.
+         let presents =
+             unsafe { surface_api.get_physical_device_surface_support(physical, family, surface) }
+@@ -955,7 +955,7 @@ impl Swapchain {
+         // ([`crate::os::present_fences`]), and is unsignalled with nothing pending on it.
+         let presented = unsafe {
+             self.present
+-                .with_vk_queue(|q, _| api.queue_present(q, &info))
++                .with_vk_queue(|_, q, _| api.queue_present(q, &info))
+         };
+         drop(wsi);
+         image.last = Some(command_buffer);
+@@ -1072,7 +1072,7 @@ impl Swapchain {
+         // SAFETY: the wait submits nothing; the queue is the swapchain's presenting queue.
+         let idle = unsafe {
+             self.present
+-                .with_vk_queue(|q, _| self.vk.queue_wait_idle(q))
++                .with_vk_queue(|_, q, _| self.vk.queue_wait_idle(q))
+         };
+         if let Err(e) = idle {
+             log::warn!(target: "reims_vgpu_vulkan::swapchain", "vkQueueWaitIdle: {e}");
+diff --git a/crates/reims-vgpu/src/graphics/vulkan/video.rs b/crates/reims-vgpu/src/graphics/vulkan/video.rs
+index d25896067..b30cea348 100644
+--- a/crates/reims-vgpu/src/graphics/vulkan/video.rs
++++ b/crates/reims-vgpu/src/graphics/vulkan/video.rs
+@@ -174,7 +174,7 @@ impl LentQueue for RuntimeQueue {
+         // SAFETY: `submit` submits once, keeps nothing and waits for nothing on the host (the
+         // trait's word): it makes no call into the runtime, and its submission waits for
+         // nothing.
+-        unsafe { self.queue.with_vk_queue(|queue, _| submit(queue)) }
++        unsafe { self.queue.with_vk_queue(|_, queue, _| submit(queue)) }
+     }
+ }
+ 
+@@ -224,7 +224,7 @@ impl DeviceVideo {
+             .then(|| match raw.new_command_queue() {
+                 Ok(queue) => {
+                     // SAFETY: the closure only reads the family; it submits nothing.
+-                    let family = unsafe { queue.with_vk_queue(|_, family| family) };
++                    let family = unsafe { queue.with_vk_queue(|_, _, family| family) };
+                     Some(RuntimeQueue { queue, family })
+                 }
+                 Err(error) => {

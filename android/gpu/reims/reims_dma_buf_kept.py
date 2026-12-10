@@ -96,7 +96,8 @@ impl HengeKept {
             HengeAnswer::Made(files) => Ok((files.iter())
                 .map(|(fd, length)| {
                     Some(rt::DmaBufChunk {
-                        fd: fd.try_clone().ok()?,
+                        file: Arc::new(fd.try_clone().ok()?),
+                        offset: 0,
                         length: *length,
                     })
                 })
@@ -134,7 +135,7 @@ impl HengeKept {
     ) {
         let answer = match made {
             Ok(chunks) => (chunks.iter())
-                .map(|chunk| Some((chunk.fd.try_clone().ok()?, chunk.length)))
+                .map(|chunk| Some((chunk.file.try_clone().ok()?, chunk.length)))
                 .collect::<Option<Vec<_>>>()
                 .map(HengeAnswer::Made),
             Err(super::dma_buf::Refusal::Limit {
@@ -201,7 +202,8 @@ fn host_limits() -> Limits {
     // one chunk of them all, as `padded` cuts them, made of the runs themselves.
     if !runs.is_empty() && runs.len() as u64 <= limits.pieces && length <= limits.bytes {
         return Ok(vec![DmaBufChunk {
-            fd: create(device, &runs)?,
+            file: Arc::new(create(device, &runs)?),
+            offset: 0,
             length,
         }]);
     }

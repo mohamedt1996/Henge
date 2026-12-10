@@ -71,14 +71,13 @@ EDITS = {
     # Where the mode is refused for want of the interlock, the function runs with no critical
     # section on Android: unordered. A non-fragment stage's refusal stands.
     'crates/metal2vulkan/src/lower/fragment/mod.rs': [
-        ("""    let interlock =
-        if rog::declared(cx.entry) || cx.families.fragment.imageblock.is_some() || storage {
-            Some(rog::mode(cx)?)
-        } else {
-            None
-        };
+        ("""    let interlock = if rog::declared(cx) || cx.families.fragment.imageblock.is_some() || storage {
+        Some(rog::mode(cx)?)
+    } else {
+        None
+    };
 """, """    let interlock =
-        if rog::declared(cx.entry) || cx.families.fragment.imageblock.is_some() || storage {
+        if rog::declared(cx) || cx.families.fragment.imageblock.is_some() || storage {
             // Henge's Android port: no interlock on the device, no critical section, unordered
             // (m2v_unordered_fetch.py).
             let mode = rog::mode(cx);
@@ -139,43 +138,8 @@ EDITS = {
     }
 """),
     ],
-    'crates/metal2vulkan-runtime/src/pipeline/graphics.rs': [
-        ("""        let blend_flags = match key.pass.fetch_inputs {
-            true => {
-                vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT
-            }
-            false => vk::PipelineColorBlendStateCreateFlags::empty(),
-        };
-""", """        // Henge's Android port: the flag needs the extension (m2v_unordered_fetch.py).
-        let orders = self.device.enabled().extensions.contains(
-            &metal2vulkan::device::VkExtension::ExtRasterizationOrderAttachmentAccess,
-        );
-        let blend_flags = match key.pass.fetch_inputs && orders {
-            true => {
-                vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT
-            }
-            false => vk::PipelineColorBlendStateCreateFlags::empty(),
-        };
-"""),
-    ],
-    'crates/metal2vulkan-runtime/src/render_target.rs': [
-        ("""    if shape.fetch_inputs {
-        draws = draws
-            .input_attachments(&inputs)
-            .flags(vk::SubpassDescriptionFlags::RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_EXT);
-    }
-""", """    if shape.fetch_inputs {
-        draws = draws.input_attachments(&inputs);
-        // Henge's Android port: the flag needs the extension (m2v_unordered_fetch.py).
-        if device.enabled().extensions.contains(
-            &metal2vulkan::device::VkExtension::ExtRasterizationOrderAttachmentAccess,
-        ) {
-            draws = draws
-                .flags(vk::SubpassDescriptionFlags::RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_EXT);
-        }
-    }
-"""),
-    ],
+    # The two flags of the inputs form (pipeline and subpass) the runtime sets itself only on a device
+    # with rasterization-order access, from metal2vulkan v0.2.0 (`inputs_in_raster_order`).
 }
 
 

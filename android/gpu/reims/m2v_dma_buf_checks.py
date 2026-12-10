@@ -100,7 +100,7 @@ fn henge_describe_unanswered(
     let covers = chunks_cover(&lengths, request, page);
     let mut each = String::new();
     for chunk in chunks.iter().take(4) {
-        let raw = chunk.fd.as_raw_fd();
+        let raw = chunk.file.as_raw_fd();
         let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
         // SAFETY: the descriptor is open for the call, and `fstatfs` writes the structure.
         let file_system = if unsafe { libc::fstatfs(raw, stat.as_mut_ptr()) } == 0 {
@@ -115,8 +115,9 @@ fn henge_describe_unanswered(
         let name = std::fs::read_link(format!("/proc/self/fd/{raw}"))
             .map_or_else(|error| format!("no name ({error})"), |name| name.display().to_string());
         each.push_str(&format!(
-            " [{:#x} bytes of a file of {end} bytes, {file_system}, {name}{}]",
+            " [{:#x} bytes at {:#x} of a file of {end} bytes, {file_system}, {name}{}]",
             chunk.length,
+            chunk.offset,
             if henge_named_dma_buf(raw) { ", a dma-buf by name" } else { "" },
         ));
     }
@@ -137,9 +138,8 @@ const WAIT_SLICE: Duration = Duration::from_millis(100);
 '''),
         # 2. An answer that fails the check is a copy, said, not misuse.
         ('''        let chunks = source(request).map_err(|_| not_importable())?;
-        if !answers(&chunks, &request, importer.page) {
-            return Err(invalid(call, Problem::DmaBuf));
-        }
+        let pieces = (taken(chunks, &request, importer.page))
+            .ok_or_else(|| invalid(call, Problem::DmaBuf))?;
 ''', '''        let chunks = source(request).map_err(|_| not_importable())?;
         if !answers(&chunks, &request, importer.page) {
             // Henge's Android port (m2v_dma_buf_checks.py): upstream answers misuse here
@@ -150,6 +150,8 @@ const WAIT_SLICE: Duration = Duration::from_millis(100);
             let _misuse_upstream = invalid(call, Problem::DmaBuf);
             return Err(not_importable());
         }
+        // Pieces of shared files are taken too: `request.shared_files` is set above (`taken`).
+        let pieces: Vec<Piece> = chunks.into_iter().map(Piece::of).collect();
 '''),
     ],
 }

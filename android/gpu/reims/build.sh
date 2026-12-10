@@ -12,9 +12,11 @@
 set -eu
 
 REIMS_REPO=https://github.com/steelbrain/reims-vgpu
+# The last revision that speaks Apple's paravirtual GPU protocol: the next one, 110b536 (2026-11-07), deletes
+# it for a device and guest drivers of reims-vgpu's own. Only metal2vulkan, under it, can move.
 REIMS_REV=dae3e6b13dcf9267cd1e2abc3b5d4b24d2f21e0e
 M2V_REPO=https://github.com/steelbrain/metal2vulkan
-M2V_REV=eac9da30c7e6df2cddec724643546c1f2a401c87 # the commit reims-vgpu's Cargo.toml names
+M2V_REV=d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5 # v0.2.0 (2026-11-15), not the commit reims-vgpu's Cargo.toml names: reims_m2v_0_2_0.patch
 API=29                                           # the app's minSdk
 TARGET=aarch64-linux-android
 
@@ -43,6 +45,7 @@ mkdir -p "$WORK"
 fetch "$REIMS_REPO" "$REIMS_REV" "$WORK/reims-vgpu" '/*' '!/tests/suite/' '!/vendor/' '!/assets/'
 fetch "$M2V_REPO" "$M2V_REV" "$WORK/metal2vulkan" '/*' '!/crates/metal2vulkan-validation/' '!/crates/metal2vulkan-conformance/'
 
+git -C "$WORK/reims-vgpu" apply "$HERE/reims_m2v_0_2_0.patch"
 python3 "$HERE/android_port.py" "$WORK/reims-vgpu" "$WORK/metal2vulkan"
 
 # The runtime from the ported checkout, not from its repository.
