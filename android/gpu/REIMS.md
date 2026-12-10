@@ -1634,7 +1634,7 @@ Changes, Gunyah:
 - reims-vgpu itself cannot move. The commit after dae3e6b (110b536, 2026-11-07) deletes Apple's paravirtual GPU
   protocol: later revisions speak only to reims-vgpu's own PCI device, through drivers their firmware (Ambrosia)
   loads into macOS. Following them means that device and those drivers in Henge, not a pin.
-- `reims_m2v_0_2_0.patch`: what reims-vgpu changed for that runtime, on dae3e6b.
+- `reims_m2v.patch`: what reims-vgpu changed for that runtime, on dae3e6b.
 - The port's scripts for it: m2v_no_host_import.py is smaller (the runtime stands without
   VK_EXT_external_memory_host itself where it imports dma-bufs; kept: copies where it imports neither, and the
   M2V_DMABUF_INPLACE gate), m2v_dma_buf_checks.py and reims_dma_buf_kept.py follow DmaBufChunk's file and offset,
@@ -1642,3 +1642,15 @@ Changes, Gunyah:
   the merges' cost line alone. The refusal of a colour attachment stays an NSError here, where reims-vgpu dies of
   those Metal's validation ends the process on.
 - The shader cache starts over: the first start translates every shader again.
+
+0.3.130 (2026-12-10, test): metal2vulkan 953d696 (2026-11-20) under the same reims-vgpu dae3e6b, so still Apple's
+paravirtual GPU protocol. It is the last revision with this runtime: 5d725ae, the same day, deletes it for another.
+Checked on Linux (the ported tree builds; selftest.c and the copies of host pages on lavapipe); not run on the tablet.
+- What it brings a tablet: a render encoder over the target the last one left open continues that render pass
+  (RUNTIME 2404), fenced encoders share a VkCommandBuffer (2384), completions wait behind no other command buffer's
+  handlers (2429), and work whose timestamps stay unavailable completes instead of failing.
+- The port needed one line of reims-vgpu's (reims_m2v.patch) and one anchor of m2v_dma_buf_checks.py's.
+- No degradation kind ends the process by default now (reims-vgpu's 3c47efc).
+- The runtime that replaced it has no copy of host pages: every page of the Mac's it reads is a host-pointer or a
+  dma-buf import. Neither Adreno driver has the first, so moving to it asks for udmabuf and Turnip's coherent
+  imports on every start, or that copy written for it.

@@ -67,6 +67,7 @@ EDITS = {
 '''),
         # The helpers, before the importer's code.
         ('''/// How long one wait for the sparse binding lasts before it is asked again.
+#[cfg(unix)]
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 ''', '''/// Henge's Android port (m2v_dma_buf_checks.py): whether the kernel names the open file `raw` a
 /// dma-buf: its `/proc/self/fd` link reads `/dmabuf:...` (the dma-buf file system's dentry name),
@@ -134,6 +135,7 @@ fn henge_describe_unanswered(
 }
 
 /// How long one wait for the sparse binding lasts before it is asked again.
+#[cfg(unix)]
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 '''),
         # 2. An answer that fails the check is a copy, said, not misuse.

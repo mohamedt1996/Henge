@@ -1,10 +1,11 @@
-reims-vgpu dae3e6b on metal2vulkan v0.2.0 (d9236a8), for build.sh: reims-vgpu's own moves to that
-runtime (its commits debf26e, 7c38a9d and 39caa09, and the parts of 831ce5e and c3ed478 that this
-revision meets), and the closures of CommandQueue::with_vk_queue, which take the VkDevice too.
+reims-vgpu dae3e6b on metal2vulkan 953d696 (2026-11-20), for build.sh: reims-vgpu's own moves to that
+runtime (its commits debf26e, 7c38a9d and 39caa09, the parts of 831ce5e and c3ed478 that this revision
+meets, and 3c47efc's answer: no degradation ends the process by default), the closures of
+CommandQueue::with_vk_queue, which take the VkDevice too, and the shader cache's directory, an Option.
 License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu.
 
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
-index f130174e5..866adda23 100644
+index f130174e5..dbcd4f62c 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
 +++ b/crates/reims-vgpu-vulkan/src/answer.rs
 @@ -1303,7 +1303,7 @@ pub fn created_or_decided<T>(
@@ -25,7 +26,21 @@ index f130174e5..866adda23 100644
      rt::Degradation::DrawDroppedUnmade,
      rt::Degradation::VisibilityCountPerColor,
      rt::Degradation::ColorAttachmentGroups,
-@@ -2801,6 +2799,11 @@ mod tests {
+@@ -1874,11 +1872,8 @@ fn noticed_inside(sel: Option<&'static str>, notice: &rt::DegradeNotice) {
+ ///   for such a resource (announced off macOS for no-copy memory, as `DIES` says);
+ /// - `HostDeallocatorDelayed`: the deallocator, which the host sees as the release, runs after
+ ///   the release, out of the host's release order.
+-pub const DIES_BY_DEFAULT: [rt::Degradation; 3] = [
+-    rt::Degradation::ReleasedCommandState,
+-    rt::Degradation::PrivateResourceOption,
+-    rt::Degradation::HostDeallocatorDelayed,
+-];
++// None (reims-vgpu 3c47efc): the three above are logged, and the process runs on.
++pub const DIES_BY_DEFAULT: [rt::Degradation; 0] = [];
+ 
+ /// What [`notice`] does with a degradation of [`DIES`].
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -2801,6 +2796,11 @@ mod tests {
          //   leave unused made canonical and a bfloat code moved through `half`: each draw
          //   announces `ExtendedRangeBitsKept`. A bfloat attachment's codes are values, so a draw in
          //   a pass that loads and stores one dies first (`encode_render`'s `bfloat_loaded`).
@@ -37,7 +52,7 @@ index f130174e5..866adda23 100644
          // - `DrawnDepthCopy`: a copy into a multisampled depth texture, or a pass's copies of a
          //   separate depth texture through its scratch image, which a fragment-depth draw writes
          //   where Metal copies the bytes: no copy of the device keeps a multisampled depth's
-@@ -2884,11 +2887,12 @@ mod tests {
+@@ -2884,11 +2884,12 @@ mod tests {
          //   writes 1, the AMD Radeon Pro 5300M and the Intel UHD Graphics 630 the samples that
          //   passed, as the runtime records), so no one nonzero value is Metal's; 0 where none
          //   passed, as Metal's.
@@ -273,6 +288,21 @@ index ac7939f70..055a3d267 100644
 -        self.reserved.push(Arc::downgrade(&reserved));
 +        self.reserved.push((Arc::downgrade(&reserved), named));
          Ok(reserved)
+     }
+ 
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/scaler.rs b/crates/reims-vgpu-vulkan/src/gpu/scaler.rs
+index 89fe3c453..4d4fd7539 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/scaler.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/scaler.rs
+@@ -338,7 +338,9 @@ impl ScalerGpu {
+                 cache.driver_pipeline_hits,
+                 cache.driver_pipeline_misses,
+             ],
+-            self.device.shader_cache_directory().to_owned(),
++            (self.device.shader_cache_directory())
++                .map(std::path::Path::to_owned)
++                .unwrap_or_default(),
+         )
      }
  
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs b/crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs
