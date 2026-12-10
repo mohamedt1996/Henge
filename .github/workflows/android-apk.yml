@@ -110,6 +110,27 @@ jobs:
           CARGO_TARGET_DIR: /home/runner/reims-work/target
         run: android/gpu/reims/build.sh
 
+      # The new GPU runtime's driver test (android/gpu/newrt): libhenge_m2v_probe.so, which Device check runs
+      # against each Vulkan driver to see whether it meets metal2vulkan-runtime's floor. A failure leaves it
+      # out (Device check says "probe missing").
+      - name: Cache the new runtime's driver test
+        uses: actions/cache@v4
+        with:
+          path: ~/newrt-work/target
+          key: newrt-${{ hashFiles('android/gpu/newrt/build.sh', 'android/gpu/newrt/port.py', 'android/gpu/newrt/probe/**') }}
+
+      - name: "New GPU runtime: driver test"
+        continue-on-error: true
+        env:
+          NEWRT_WORK: /home/runner/newrt-work
+        run: |
+          set -eu
+          android/gpu/newrt/build.sh
+          so=android/gpu/newrt/out/aarch64-linux-android/libhenge_m2v_probe.so
+          "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip "$so"
+          cp "$so" android/apk/app/src/main/jniLibs/arm64-v8a/libhenge_m2v_probe.so
+          echo "newrt probe: $(stat -c %s "$so") bytes"
+
       # Graphics: reims: Turnip, Mesa's open Adreno Vulkan driver, as an alternative to the system's
       # (the app's "Vulkan driver" setting). A prebuilt for Android (KGSL) from whitebelyash's CI of
       # upstream Mesa; MIT. The step after it fails the build if the APK would go out without it.

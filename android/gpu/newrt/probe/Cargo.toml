@@ -1,0 +1,25 @@
+[package]
+name = "henge-m2v-probe"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+# Henge's driver test of the new GPU runtime (android/gpu/newrt): libhenge_m2v_probe.so, which the app loads to
+# ask whether a Vulkan driver meets metal2vulkan-runtime's floor. build.sh writes the path to the ported
+# checkout below.
+[lib]
+name = "henge_m2v_probe"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
+metal2vulkan-runtime = { path = "M2V_DIR/crates/metal2vulkan-runtime" }
+
+[profile.release]
+panic = "unwind"
+opt-level = 2
+strip = "debuginfo"
+
+[workspace]

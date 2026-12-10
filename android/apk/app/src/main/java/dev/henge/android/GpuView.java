@@ -72,6 +72,11 @@ public class GpuView extends SurfaceView implements SurfaceHolder.Callback {
         java.io.File f = new java.io.File(c.getApplicationInfo().nativeLibraryDir, "libvulkan_freedreno_henge.so");
         return f.exists() ? f : null;
     }
+    /**
+     * The driver test of the new GPU runtime (android/gpu/newrt): runs libhenge_m2v_probe.so against one Vulkan
+     * driver (driverPath null: the system's; else one of the app's Turnips) and answers its report.
+     */
+    static native String nativeNewRuntimeProbe(String probePath, String driverPath);
     static native void nativeReimsStop();
     /** Settings > Mouse: Android's pointer: the Mac's pointer left out of the frames (Android draws it). */
     static native void nativeReimsNativePointer(boolean on);

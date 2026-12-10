@@ -83,6 +83,7 @@ final class DeviceCheck {
                     +"echo '-- the kernel about Gunyah and KVM since boot:'; dmesg 2>/dev/null | grep -iE 'gunyah|gh_rsc|gh_|hypervisor|kvm|HYP mode|EL2' | head -40; true", 20);
             if (!found.trim().isEmpty()) b.append("\nGunyah, what this system has:\n").append(found);
         }
+        newRuntime(c, b, lib);
         String gunyah = GunyahTest.report(c);
         if (!gunyah.isEmpty()) b.append("\nGunyah test so far:\n").append(gunyah);
         String out = b.toString();
@@ -133,6 +134,43 @@ final class DeviceCheck {
         }
         if (version == 0) return "none";
         return (version >> 22) + "." + ((version >> 12) & 0x3ff) + " (level " + level + ")";
+    }
+
+    /**
+     * The new GPU runtime (android/gpu/newrt): whether each Vulkan driver the app can use meets the floor of
+     * metal2vulkan-runtime, the runtime today's reims-vgpu is built on. A driver that takes the app down is
+     * marked before it runs, so the next check reports it and skips it.
+     */
+    private static void newRuntime(Context c, StringBuilder b, String lib) {
+        b.append("\nNew GPU runtime (driver test):\n");
+        File probe = new File(lib, "libhenge_m2v_probe.so");
+        if (!probe.exists()) { b.append("probe missing from this build\n"); return; }
+        if (!GpuView.loaded) { b.append("libhengegpu did not load\n"); return; }
+        File turnip = GpuView.turnip(c), henge = GpuView.turnipHenge(c);
+        String[][] drivers = {
+            { "system driver", null },
+            { "Turnip (stock)", turnip != null ? turnip.getPath() : "" },
+            { "Turnip (Henge's)", henge != null ? henge.getPath() : "" },
+        };
+        // Per install: a new APK (a new probe or driver) tries every driver again.
+        File marks = new File(c.getFilesDir(), "newrt-check-" + probe.lastModified());
+        marks.mkdirs();
+        for (int i = 0; i < drivers.length; i++) {
+            String name = drivers[i][0], path = drivers[i][1];
+            b.append("-- ").append(name).append(":\n");
+            if ("".equals(path)) { b.append("not in this build\n"); continue; }
+            File mark = new File(marks, "running-" + i);
+            if (mark.exists()) {
+                b.append("closed the app on an earlier check; skipped (it would again)\n");
+                continue;
+            }
+            try { new FileOutputStream(mark).close(); } catch (Exception ignored) { }
+            String r;
+            try { r = GpuView.nativeNewRuntimeProbe(probe.getPath(), path); }
+            catch (Throwable t) { r = "failed: " + t + "\n"; }
+            mark.delete();
+            b.append(r);
+        }
     }
 
     private static void line(StringBuilder b, String k, String v) {
