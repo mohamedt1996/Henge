@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Ad-hoc code signing of thin Mach-O files on Linux, with the codesign options the UniXNU build uses:
+
+  codesign --force --sign - [--pagesize 4096] [--identifier ID] [--entitlements FILE] BINARY
+  codesign --display [--verbose=N] BINARY      (details on stderr, as Apple's tool prints them)
+  codesign --verify [--deep] [--strict] BINARY
+
+Writes a SHA-256 CodeDirectory (version 0x20400, with the executable segment), an empty requirement set, the
+entitlements as an XML blob and as Apple's DER encoding, and an empty CMS wrapper -- the layout of Apple's ad-hoc
+signatures. The CDHash printed is the first 20 bytes of the CodeDirectory's SHA-256.
+"""
+import hashlib, plistlib, struct, sys
+
+LC_CODE_SIGNATURE, LC_SEGMENT_64 = 0x1d, 0x19
+CSMAGIC_EMBEDDED, CSMAGIC_CD, CSMAGIC_REQS = 0xfade0cc0, 0xfade0c02, 0xfade0c01
+CSMAGIC_ENT, CSMAGIC_ENT_DER, CSMAGIC_CMS = 0xfade7171, 0xfade7172, 0xfade0b01
+CS_ADHOC, EXECSEG_MAIN = 0x2, 0x1
+
+
+def der_len(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+    return bytes([0x80 | len(b)]) + b
+
+
+def der(tag, body):
+    return bytes([tag]) + der_len(len(body)) + body
+
+
+def der_value(v):
+    if isinstance(v, bool):
+        return der(0x01, b'\xff' if v else b'\x00')
+    if isinstance(v, int):
+        return der(0x02, v.to_bytes(max(1, (v.bit_length() + 8) // 8), 'big', signed=True))
+    if isinstance(v, str):
+        return der(0x0c, v.encode())
+    if isinstance(v, bytes):
+        return der(0x04, v)
+    if isinstance(v, list):
+        return der(0x30, b''.join(der_value(x) for x in v))
+    if isinstance(v, dict):
+        return der(0xb0, b''.join(der(0x30, der_value(k) + der_value(v[k])) for k in sorted(v)))
+    raise SystemExit(f'codesign: cannot encode entitlement value {v!r}')
+
+
+def blob(magic, body):
+    return struct.pack('>II', magic, 8 + len(body)) + body
+
+
+class MachO:
+    def __init__(self, path):
+        self.path = path
+        self.data = bytearray(open(path, 'rb').read())
+        magic, cpu, sub, ftype, ncmds, sizeofcmds = struct.unpack_from('<IiiIII', self.data)
+        if magic != 0xfeedfacf:
+            raise SystemExit(f'codesign: {path}: not a thin 64-bit Mach-O file')
+        self.cpu, self.sub, self.ftype, self.ncmds, self.sizeofcmds = cpu, sub & 0xff, ftype, ncmds, sizeofcmds
+        self.cmds, off = [], 32
+        for _ in range(ncmds):
+            cmd, size = struct.unpack_from('<II', self.data, off)
+            self.cmds.append((off, cmd, size))
+            off += size
+        self.segs = {}
+        for off, cmd, size in self.cmds:
+            if cmd == LC_SEGMENT_64:
+                name = self.data[off + 8:off + 24].rstrip(b'\0').decode()
+                vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<QQQQ', self.data, off + 24)
+                self.segs[name] = (off, vmaddr, vmsize, fileoff, filesize)
+
+    def sig_cmd(self):
+        for off, cmd, size in self.cmds:
+            if cmd == LC_CODE_SIGNATURE:
+                return off
+        return None
+
+    def first_section_offset(self):
+        lowest = len(self.data)
+        for off, cmd, size in self.cmds:
+            if cmd == LC_SEGMENT_64:
+                nsects = struct.unpack_from('<I', self.data, off + 64)[0]
+                for s in range(nsects):
+                    so = off + 72 + s * 80
+                    fo = struct.unpack_from('<I', self.data, so + 48)[0]
+                    sz = struct.unpack_from('<Q', self.data, so + 40)[0]
+                    if fo and sz:
+                        lowest = min(lowest, fo)
+        return lowest
+
+    def signature(self):
+        off = self.sig_cmd()
+        if off is None:
+            return None
+        dataoff, datasize = struct.unpack_from('<II', self.data, off + 8)
+        return dataoff, bytes(self.data[dataoff:dataoff + datasize])
+
+
+def build(m, ident, pagesize, entitlements):
+    shift = pagesize.bit_length() - 1
+    off = m.sig_cmd()
+    if off is not None:
+        code_limit = struct.unpack_from('<I', m.data, off + 8)[0]
+        del m.data[code_limit:]
+    else:
+        end = 32 + m.sizeofcmds
+        if m.first_section_offset() - end < 16:
+            raise SystemExit(f'codesign: {m.path}: no room for a signature load command (link with -headerpad)')
+        struct.pack_into('<II', m.data, 0x10, m.ncmds + 1, m.sizeofcmds + 16)
+        struct.pack_into('<IIII', m.data, end, LC_CODE_SIGNATURE, 16, 0, 0)
+        off = end
+        m.ncmds += 1
+        m.sizeofcmds += 16
+        code_limit = len(m.data)
+    pad = (-code_limit) % 16
+    m.data += b'\0' * pad
+    code_limit += pad
+
+    reqs = blob(CSMAGIC_REQS, struct.pack('>I', 0))
+    special = {2: reqs}
+    if entitlements is not None:
+        xml = plistlib.dumps(entitlements, fmt=plistlib.FMT_XML)
+        special[5] = blob(CSMAGIC_ENT, xml)
+        special[7] = blob(CSMAGIC_ENT_DER, der(0x70, der(0x02, b'\x01') + der_value(entitlements)))
+    nspecial = max(special)
+    ncode = (code_limit + pagesize - 1) // pagesize
+    ident_b = ident.encode() + b'\0'
+    hash_off = 88 + len(ident_b) + nspecial * 32
+    cd_len = hash_off + ncode * 32
+    cms = blob(CSMAGIC_CMS, b'')
+    entries = [(0, cd_len)] + [(k, len(special[k])) for k in sorted(special)] + [(0x10000, len(cms))]
+    sb_len = 12 + 8 * len(entries) + sum(n for _, n in entries)
+    datasize = sb_len + (-sb_len) % 16
+
+    # Point the load command and __LINKEDIT at the signature before hashing the pages that hold them.
+    struct.pack_into('<II', m.data, off + 8, code_limit, datasize)
+    le = m.segs['__LINKEDIT']
+    lin_filesize = code_limit + datasize - le[3]
+    lin_vmsize = (lin_filesize + 0x3fff) & ~0x3fff
+    struct.pack_into('<QQ', m.data, le[0] + 32, lin_vmsize, le[3])
+    struct.pack_into('<Q', m.data, le[0] + 48, lin_filesize)
+
+    text = m.segs.get('__TEXT', (0, 0, 0, 0, 0))
+    flags = EXECSEG_MAIN if m.ftype == 2 else 0
+    hdr = struct.pack('>IIIIIIIIIBBBBIIIIQQQQ', CSMAGIC_CD, cd_len, 0x20400, CS_ADHOC, hash_off, 88, nspecial, ncode,
+                      code_limit, 32, 2, 0, shift, 0, 0, 0, 0, 0, text[3], text[4], flags)
+    slots = b''.join(hashlib.sha256(special[k]).digest() if k in special else b'\0' * 32
+                     for k in range(nspecial, 0, -1))
+    pages = b''.join(hashlib.sha256(m.data[i:min(i + pagesize, code_limit)]).digest()
+                     for i in range(0, code_limit, pagesize))
+    cd = hdr + ident_b + slots + pages
+    assert len(cd) == cd_len
+
+    blobs = [cd] + [special[k] for k in sorted(special)] + [cms]
+    index, pos = b'', 12 + 8 * len(entries)
+    for (typ, _), b in zip(entries, blobs):
+        index += struct.pack('>II', typ, pos)
+        pos += len(b)
+    sb = struct.pack('>III', CSMAGIC_EMBEDDED, sb_len, len(entries)) + index + b''.join(blobs)
+    m.data += sb + b'\0' * (datasize - sb_len)
+    open(m.path, 'wb').write(m.data)
+
+
+def parse_sig(sig):
+    magic, length, count = struct.unpack_from('>III', sig)
+    if magic != CSMAGIC_EMBEDDED:
+        raise SystemExit('codesign: not an embedded signature')
+    out = {}
+    for i in range(count):
+        typ, o = struct.unpack_from('>II', sig, 12 + 8 * i)
+        out[typ] = sig[o:o + struct.unpack_from('>I', sig, o + 4)[0]]
+    return out
+
+
+def describe(m):
+    s = m.signature()
+    if not s:
+        raise SystemExit(f'{m.path}: code object is not signed at all')
+    dataoff, sig = s
+    blobs = parse_sig(sig)
+    cd = blobs[0]
+    (_, cd_len, version, flags, hash_off, ident_off, nspecial, ncode, code_limit, hsize, htype, platform, shift) = \
+        struct.unpack_from('>IIIIIIIIIBBBB', cd)
+    ident = cd[ident_off:cd.index(b'\0', ident_off)].decode()
+    cdhash = hashlib.sha256(cd).hexdigest()
+    arch = 'arm64e' if (m.cpu == 0x100000c and m.sub == 2) else 'arm64' if m.cpu == 0x100000c else 'x86_64'
+    flag_names = '(adhoc)' if flags & CS_ADHOC else ''
+    lines = [f'Executable={m.path}', f'Identifier={ident}', f'Format=Mach-O thin ({arch})',
+             f'CodeDirectory v={version:x} size={cd_len} flags=0x{flags:x}{flag_names} hashes={ncode}+{nspecial} location=embedded',
+             f'Hash type=sha256 size={hsize}', f'CandidateCDHash sha256={cdhash[:40]}',
+             f'CandidateCDHashFull sha256={cdhash}', 'Hash choices=sha256',
+             f'CMSDigest={cdhash}', 'CMSDigestType=2', f'Page size={1 << shift}', f'CDHash={cdhash[:40]}',
+             'Signature=adhoc', 'Info.plist=not bound', 'TeamIdentifier=not set', 'Sealed Resources=none',
+             f'Internal requirements count=0 size={len(blobs.get(2, b""))}']
+    return lines, blobs
+
+
+def verify(m):
+    s = m.signature()
+    if not s:
+        raise SystemExit(f'{m.path}: code object is not signed at all')
+    dataoff, sig = s
+    blobs = parse_sig(sig)
+    cd = blobs[0]
+    (_, _, _, _, hash_off, _, nspecial, ncode, code_limit, hsize, htype, _, shift) = struct.unpack_from('>IIIIIIIIIBBBB', cd)
+    ps = 1 << shift
+    for i in range(ncode):
+        page = m.data[i * ps:min((i + 1) * ps, code_limit)]
+        if hashlib.sha256(page).digest() != cd[hash_off + i * 32:hash_off + (i + 1) * 32]:
+            raise SystemExit(f'{m.path}: invalid signature (code or signature have been modified)')
+    for k in range(1, nspecial + 1):
+        want = cd[hash_off - k * 32:hash_off - (k - 1) * 32]
+        if k in blobs and hashlib.sha256(blobs[k]).digest() != want:
+            raise SystemExit(f'{m.path}: invalid signature (special slot {k})')
+
+
+def main(argv):
+    opts, files, i = {}, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ('-f', '--force', '--deep', '--strict', '-v', '--timestamp=none', '--generate-entitlement-der'):
+            opts[a.lstrip('-')] = True
+        elif a in ('-s', '--sign'):
+            opts['sign'] = argv[i + 1]; i += 1
+        elif a in ('-i', '--identifier'):
+            opts['identifier'] = argv[i + 1]; i += 1
+        elif a == '--entitlements':
+            opts['entitlements'] = argv[i + 1]; i += 1
+        elif a == '--pagesize':
+            opts['pagesize'] = int(argv[i + 1]); i += 1
+        elif a in ('-d', '--display'):
+            opts['display'] = True
+        elif a == '--verify':
+            opts['verify'] = True
+        elif a.startswith('--verbose') or a.startswith('-vv'):
+            pass
+        elif a.startswith('-'):
+            raise SystemExit(f'codesign (Linux stand-in): unsupported option {a}')
+        else:
+            files.append(a)
+        i += 1
+    if not files:
+        raise SystemExit(__doc__)
+    for f in files:
+        m = MachO(f)
+        if 'sign' in opts:
+            if opts['sign'] != '-':
+                raise SystemExit('codesign (Linux stand-in): only ad-hoc signing (--sign -) is supported')
+            if m.sig_cmd() is not None and not opts.get('force'):
+                old = describe(m)[0]
+                if not any('flags=0x20002' in l for l in old):    # ld64's linker-signed signature may be replaced
+                    raise SystemExit(f'{f}: is already signed')
+            ents = None
+            if 'entitlements' in opts:
+                ents = plistlib.load(open(opts['entitlements'], 'rb'))
+            ident = opts.get('identifier') or f.rsplit('/', 1)[-1]
+            build(m, ident, opts.get('pagesize', 4096), ents)
+        elif opts.get('display'):
+            lines, _ = describe(m)
+            sys.stderr.write('\n'.join(lines) + '\n')
+        elif opts.get('verify'):
+            verify(m)
+        else:
+            raise SystemExit(__doc__)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

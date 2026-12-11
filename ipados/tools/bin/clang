@@ -1,0 +1,28 @@
+#!/bin/bash
+# clang for guest (iOS) builds against the stand-in SDK: the cross clang with Apple's ld64. Darwin-style -arch is turned into
+# a target triple (the Linux-hosted clang only takes -arch with a Darwin target).
+self=$(basename "$0"); case "$self" in cc) self=clang ;; c++) self=clang++ ;; esac; real=/opt/unixnu-linux/llvm/bin/${self}
+nolink=""; args=(); arch=""; target=""; min=""; sysroot=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -arch) arch="$2"; shift 2; continue ;;
+    -target|--target) target="$2"; args+=("$1" "$2"); shift 2; continue ;;
+    --target=*) target="${1#--target=}" ;;
+    -miphoneos-version-min=*|-mios-version-min=*) min="${1#*=}" ;;
+    -isysroot) sysroot="$2" ;;
+    -c|-E|-S|-fsyntax-only|-M|-MM) nolink=1 ;;
+  esac
+  args+=("$1"); shift
+done
+pre=()
+if [ -z "$target" ]; then
+  [ -n "$arch" ] || arch=${DROIDVM_IOS_TARGET%%-*}
+  pre+=(-target "${arch:-arm64e}-apple-ios${min:-27.0}")
+fi
+[ -n "$sysroot" ] || pre+=(-isysroot "${UNIXNU_SDKROOT:-/home/user/stubsdk}")
+# --ld-path only when linking: Mesa/meson checks compile with -Werror=unused-command-line-argument.
+[ -n "$nolink" ] || pre+=(--ld-path=/opt/unixnu-linux/CommandLineTools/usr/bin/ld)
+# ld64-956 drops chained fixups when -undefined dynamic_lookup is given; Xcode's linker keeps them for iOS 27, and
+# Turnip's macho-weak-self-binds.py rewrites them. Ask for them explicitly in that one case.
+if [ -z "$nolink" ]; then for a in "${args[@]}"; do case "$a" in *dynamic_lookup*) args+=(-Wl,-fixup_chains); break ;; esac; done; fi
+exec "$real" "${pre[@]}" "${args[@]}"

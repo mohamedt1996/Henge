@@ -1,0 +1,5 @@
+#!/bin/bash
+# The preprocessor mig runs: drop -arch (mig passes armv7, as libsyscall's install does) and target 32-bit ARM iOS.
+args=(); skip=0
+for a in "$@"; do if [ $skip = 1 ]; then skip=0; continue; fi; [ "$a" = -arch ] && { skip=1; continue; }; args+=("$a"); done
+exec /opt/unixnu-linux/llvm/bin/clang -target armv7-apple-ios10.0 "${args[@]}"
