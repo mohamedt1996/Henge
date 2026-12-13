@@ -26,6 +26,22 @@ Henge hosts no Apple files. Macs tab > iPadOS > Install iPadOS gets what it can 
    segment, LZFSE), checked against the expected SHA-256, and deleted. os.img first: about 18 GB free at the peak,
    16 GB when done.
 
+The Data seed, the first piece of `droidvm-disk.img` that Henge makes itself, comes from os.img on the tablet:
+`hengevm-android --machine ipados --build-ipados-data DIR --data-uuid UUID [--seed-gb 2]` (android/ipados_data.c)
+writes `DIR/data-seed.dbr` and `DIR/seed.json`, what the board's build-droidvm-data-seed.py makes on a Mac:
+
+1. os.img's APFS volume is read and its `/private/var` taken, without `staged_system_apps`, compressed files expanded
+   (decmpfs types 1/3/4/7/8/9/11/12), owners, modes and times kept;
+2. the runtime folders are added, Setup is marked done for 24A446 (seed-data-skip-setup.py's preferences), the
+   board's preferences are set (seed-data-prefs.py), and SystemConfiguration gets an Ethernet service on en0, DHCP;
+3. a 2 GB APFS container is written in one pass: one case-sensitive volume, OwnerData, with the given UUID, which
+   must be the kernel's `CONFIG_XNU_OWNER_DATA_VOLUME_UUID` (the kernel mounts Data by it);
+4. it is packed as DarwinBoot's DBRDISK1 (its nonzero pages only; about 1 MB).
+
+Checked against os.img 24A446 with apfsprogs' apfsck (no problems with -cuw), an independent reader (all 229 entries
+of `/private/var` match in contents, owners, modes, flags and times) and DarwinBoot's packed_ramdisk.py.
+Not yet: APFS expanded records (`newfs_apfs -x`), and the Metal plugin the board adds with `--plugin`.
+
 Files can still be picked by hand (any picked `.fd` is saved as the firmware; other files by their exact names).
 
 ## How it runs

@@ -7,6 +7,7 @@
 #include "install.h"
 #include "gunyah.h"
 #include "droidvm.h"
+#include "ipados_data.h"
 #include "ipados_fetch.h"
 #include "machine.h"
 #include "cpu.h"
@@ -212,6 +213,8 @@ static void usage(void) {
             "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)]\n"
             "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
             "   or: hengevm-android --machine ipados --install-ipados FOLDER   (os.img and systemos.img from Apple's restore image)\n"
+            "   or: hengevm-android --machine ipados --build-ipados-data FOLDER --data-uuid UUID [--seed-gb N (2)]\n"
+            "                       (the Data seed, FOLDER/data-seed.dbr, from FOLDER/os.img; UUID is the kernel's owner Data volume)\n"
             "   or: hengevm-android --rom AVPBooter.vmapple2.bin --disk Disk.img --aux AuxiliaryStorage\n"
             "                       --ecid N --seed N [--ram MB (4096)] [--cpus N (2)] [--log 0-3] [--jit-mb MB] [--net 0|1]\n"
             "                       [--vnc PORT (5900, 0 = off)] [--gpu on|off|capture|vulkan|reims|applegfx] [--shader-dir DIR]\n"
@@ -771,6 +774,40 @@ static void on_ipados_signal(int sig) {
     if (ipados_stopping++) _exit(130);
     hv_droidvm_stop();
 }
+/* --build-ipados-data FOLDER: the Data seed from FOLDER/os.img (android/ipados_data.c), and seed.json beside it. */
+static int build_ipados_data(int argc, char **argv, const char *dir) {
+    const char *uuid_s = NULL;
+    int gib = 2;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--data-uuid")) uuid_s = argv[i + 1];
+        else if (!strcmp(argv[i], "--seed-gb")) gib = atoi(argv[i + 1]);
+    }
+    uint8_t uuid[16];
+    if (!uuid_s || strlen(uuid_s) != 36 ||
+        sscanf(uuid_s, "%2hhx%2hhx%2hhx%2hhx-%2hhx%2hhx-%2hhx%2hhx-%2hhx%2hhx-%2hhx%2hhx%2hhx%2hhx%2hhx%2hhx", &uuid[0], &uuid[1],
+               &uuid[2], &uuid[3], &uuid[4], &uuid[5], &uuid[6], &uuid[7], &uuid[8], &uuid[9], &uuid[10], &uuid[11], &uuid[12],
+               &uuid[13], &uuid[14], &uuid[15]) != 16) {
+        fprintf(stderr, "hengevm: --build-ipados-data needs --data-uuid UUID (the kernel's owner Data volume UUID)\n");
+        return 2;
+    }
+    char os_img[4096], out[4096], rec[4096];
+    snprintf(os_img, sizeof os_img, "%s/os.img", dir);
+    snprintf(out, sizeof out, "%s/data-seed.dbr", dir);
+    snprintf(rec, sizeof rec, "%s/seed.json", dir);
+    IpadosDataOptions o = {os_img, out, HV_IPADOS_BUILD, uuid, gib, 0};
+    IpadosDataReport r;
+    int rc = hv_ipados_data(&o, &r);
+    if (!rc) {
+        FILE *f = fopen(rec, "w");
+        if (!f || fprintf(f, "{\n  \"build\": \"%s\",\n  \"volume_uuid\": \"%s\",\n  \"seed\": \"data-seed.dbr\",\n"
+                             "  \"seed_gib\": %d,\n  \"files\": %d,\n  \"folders\": %d,\n  \"symlinks\": %d\n}\n",
+                          HV_IPADOS_BUILD, uuid_s, gib, r.files, r.folders, r.symlinks) < 0 || fclose(f))
+            rc = -1;
+    }
+    fprintf(stderr, "hengevm: exit %d\n", rc);
+    return rc == 0 ? 0 : 1;
+}
+
 static int run_ipados(int argc, char **argv) {
     HvDroidvmConfig c = {.ram_mb = 5120, .ncpus = 4, .data_gb = 16};
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -782,6 +819,7 @@ static int run_ipados(int argc, char **argv) {
             fprintf(stderr, "hengevm: exit %d\n", rc);
             return rc == 0 ? 0 : 1;
         }
+        else if (!strcmp(a, "--build-ipados-data")) return build_ipados_data(argc, argv, v);
         else if (!strcmp(a, "--ram")) c.ram_mb = strtoull(v, NULL, 0);
         else if (!strcmp(a, "--cpus")) c.ncpus = atoi(v);
         else if (!strcmp(a, "--data-gb")) c.data_gb = strtoull(v, NULL, 0);
