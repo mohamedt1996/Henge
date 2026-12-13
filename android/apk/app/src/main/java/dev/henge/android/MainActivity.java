@@ -208,7 +208,13 @@ public class MainActivity extends Activity {
     // MARK: Macs
 
     private void macs(LinearLayout page) {
-        boolean installed = VmService.installed(this), busy = VmService.busy(), running = busy && !installing();
+        macCard(page);
+        ipados(page);
+    }
+
+    private void macCard(LinearLayout page) {
+        boolean installed = VmService.installed(this), busy = VmService.busy(),
+                running = busy && !installing() && !VmService.ipadosRunning();
         if (installing()) {
             page.addView(notice("↓", "Installing " + macName() + "…", ACCENT_LIGHT, "See", v -> show(Tab.INSTALL)));
             page.addView(gap(14));
@@ -267,6 +273,146 @@ public class MainActivity extends Activity {
         facts.addView(gapW(10));
         facts.addView(fact("Free here", bytes(free())), new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(facts);
+    }
+
+    // MARK: iPadOS (experimental: DroidVM's iPadOS board on Gunyah, docs/IPADOS.md)
+
+    private static final int PICK_IPADOS = 9;
+    private static volatile String ipadosImporting, ipadosImportError;
+    private static volatile long ipadosDone, ipadosTotal;
+
+    private int ipadosRamMb() { return prefs.getInt("ipadosRamMB", 4096); }
+
+    private void ipados(LinearLayout page) {
+        page.addView(gap(22));
+        page.addView(heading("iPadOS (experimental)"));
+        boolean installed = VmService.ipadosInstalled(this), busy = VmService.busy(), running = VmService.ipadosRunning();
+        LinearLayout c = card(30);
+        if (ipadosImporting != null) {
+            c.addView(text("Copying " + ipadosImporting + "…", 16, TEXT, true));
+            c.addView(gap(10));
+            c.addView(bar(ipadosTotal > 0 ? ipadosDone / (double) ipadosTotal : 0, 7));
+            page.addView(c);
+            ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 1000);
+            return;
+        }
+        if (!installed) {
+            c.addView(text("No iPadOS yet", 22, TEXT, true));
+            c.addView(gap(6));
+            c.addView(text("Pick the files of your own build of DroidVM's iPadOS board (UniXNU-droidvm, ipados27): "
+                    + "the UEFI firmware (.fd), droidvm-disk.img, os.img and systemos.img. They are copied into iPadOS's own "
+                    + "folder, apart from the Mac. Henge has no Apple files of its own.", 14, DIM, false));
+            c.addView(gap(6));
+            c.addView(text("Missing: " + missingIpados(), 13, WARN, false));
+            if (ipadosImportError != null) { c.addView(gap(6)); c.addView(text(ipadosImportError, 13, BAD, false)); }
+            c.addView(gap(14));
+            c.addView(primary("Install iPadOS", !busy, v -> pickIpados()));
+            page.addView(c);
+            return;
+        }
+        LinearLayout row = row();
+        row.addView(text("iPad", 22, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(pill(running ? "Running" : "Stopped", running ? GOOD : WARN));
+        c.addView(row);
+        c.addView(text("iPadOS 27 · " + ipadosRamMb() / 1024 + " GB · 4 CPUs · Gunyah", 15, DIM, false));
+        c.addView(gap(14));
+        if (running) {
+            c.addView(primary("▶  Open Screen", false, v -> { }));
+            c.addView(gap(6));
+            c.addView(text("No screen yet: the display comes in the next step. For now its boot shows in the log below.", 13, DIM, false));
+            c.addView(gap(10));
+            c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
+        } else {
+            c.addView(primary("▶  Run", !busy, v -> launchIpados()));
+            if (busy) { c.addView(gap(6)); c.addView(text("Stop the Mac first: one system runs at a time.", 13, DIM, false)); }
+            c.addView(gap(10));
+            c.addView(choiceRow("Memory", new String[]{"3 GB", "4 GB", "5 GB", "6 GB"}, Math.max(0, Math.min(3, ipadosRamMb() / 1024 - 3)),
+                    i -> { prefs.edit().putInt("ipadosRamMB", (i + 3) * 1024).apply(); render(true); }));
+            c.addView(gap(10));
+            c.addView(link("Replace iPadOS's files…", v -> pickIpados()));
+            c.addView(gap(10));
+            c.addView(link("Remove iPadOS (its files and its Data disk)", v -> new AlertDialog.Builder(this)
+                    .setMessage("Remove iPadOS's files and its Data disk from this tablet? The Mac is not touched.")
+                    .setPositiveButton("Remove", (d, w) -> { deleteTree(VmService.ipadosDir(this)); render(true); })
+                    .setNegativeButton("Cancel", null).show()));
+        }
+        page.addView(c);
+        if (running) { page.addView(gap(10)); page.addView(logCard(14, false)); }
+    }
+
+    private String missingIpados() {
+        StringBuilder m = new StringBuilder();
+        for (String n : VmService.IPADOS_FILES)
+            if (!new File(VmService.ipadosDir(this), n).isFile()) m.append(m.length() > 0 ? ", " : "").append(n.endsWith(".fd") ? "the firmware (.fd)" : n);
+        return m.toString();
+    }
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
+    }
+
+    private void pickIpados() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(i, PICK_IPADOS);
+    }
+
+    /** The picked files into ipadosDir under the names the engine opens: any .fd is the firmware. Others are left out. */
+    private void importIpados(Intent data) {
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        File dir = VmService.ipadosDir(this);
+        dir.mkdirs();
+        List<Uri> take = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        StringBuilder skipped = new StringBuilder();
+        for (Uri u : uris) {
+            String n = displayName(u), to = null;
+            if (n.toLowerCase(java.util.Locale.US).endsWith(".fd")) to = "edk2-gunyah.fd";
+            else for (String f : VmService.IPADOS_FILES) if (f.equals(n)) to = f;
+            if (to == null) skipped.append(skipped.length() > 0 ? ", " : "").append(n);
+            else { take.add(u); names.add(to); }
+        }
+        ipadosImportError = skipped.length() > 0 ? "Not one of iPadOS's files, left out: " + skipped : null;
+        if (take.isEmpty()) { render(true); return; }
+        ipadosImporting = names.get(0);
+        render(true);
+        new Thread(() -> {
+            for (int k = 0; k < take.size(); k++) {
+                File to = new File(dir, names.get(k)), part = new File(dir, names.get(k) + ".part");
+                ipadosImporting = names.get(k) + " (" + (k + 1) + " of " + take.size() + ")";
+                ipadosDone = 0;
+                try (android.os.ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(take.get(k), "r");
+                     java.io.FileInputStream in = new java.io.FileInputStream(pfd.getFileDescriptor());
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
+                    ipadosTotal = pfd.getStatSize();
+                    byte[] buf = new byte[1 << 20];
+                    for (int r; (r = in.read(buf)) > 0; ) { out.write(buf, 0, r); ipadosDone += r; }
+                } catch (Exception e) {
+                    ipadosImportError = "Could not copy " + names.get(k) + ": " + e.getMessage();
+                    part.delete();
+                    continue;
+                }
+                to.delete();
+                if (!part.renameTo(to)) ipadosImportError = "Could not save " + to.getPath();
+            }
+            ipadosImporting = null;
+            ui.post(() -> render(true));
+        }, "ipados-import").start();
+    }
+
+    private void launchIpados() {
+        Intent i = new Intent(this, VmService.class);
+        i.putExtra(VmService.EXTRA_MODE, "ipados");
+        i.putExtra(VmService.EXTRA_RAM, ipadosRamMb());
+        i.putExtra(VmService.EXTRA_CPUS, 4);
+        startForegroundService(i);
+        ui.postDelayed(() -> render(true), 1000);
     }
 
     private View preview(boolean running) {
@@ -1099,6 +1245,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_IPADOS) {
+            if (result == RESULT_OK && data != null) importIpados(data);
+            return;
+        }
         if (request == PICK_MAC_APP) {
             if (result == RESULT_OK && data != null && data.getData() != null) bringMacApp(data.getData());
             return;

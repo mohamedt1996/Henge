@@ -93,6 +93,9 @@ $(B)/seccomp_compat.o: android/seccomp_compat.c | $(B)
 $(B)/runner.o: android/runner.c android/*.h host/vm.h | $(B)
 	$(CC) $(CFLAGS) -I$(DEPS)/include -c $< -o $@
 # The Gunyah hand-over's first code in the VM (host/gunyah.c copies it there).
+# The iPadOS machine's boot shim (host/droidvm.c, docs/IPADOS.md).
+$(B)/droidvm_shim.o: host/droidvm_shim.S | $(B)
+	$(CC) $(ASFLAGS) -c $< -o $@
 $(B)/gunyah_shim.o: host/gunyah_shim.S | $(B)
 	$(CC) $(ASFLAGS) -c $< -o $@
 # The Mac kernel's exception-vector fix-up for device accesses Gunyah cannot emulate (gunyah.c copies it in).
@@ -114,7 +117,7 @@ $(B)/lz4.o: third_party/lz4/lz4.c third_party/lz4/lz4.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(B)/snapshot.o: host/snapshot.c host/*.h android/compat/compression.h android/compat/dispatch/dispatch.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(B)/hengevm-android: $(B)/seccomp_compat.o $(B)/runner.o $(B)/gunyah.o $(B)/gunyah_shim.o $(B)/gunyah_fixup.o $(B)/gunyah_fixup_tb.o $(B)/snapshot.o $(B)/lz4.o $(B)/dt_fixup.o $(B)/share.o $(B)/pvg_reims.o $(B)/pvg_applegfx.o $(APPLEGFX_LIB) $(B)/curl_android.o $(B)/fetch.o $(LZFSE_OBJ) $(B)/vm.o $(B)/usb_host.o $(B)/net_slirp.o $(B)/vnc.o $(B)/audio_android.o $(B)/host_stubs.o $(B)/libhengevm.a $(B)/libhengerestore.a
+$(B)/hengevm-android: $(B)/seccomp_compat.o $(B)/runner.o $(B)/gunyah.o $(B)/gunyah_shim.o $(B)/droidvm.o $(B)/droidvm_shim.o $(B)/gunyah_fixup.o $(B)/gunyah_fixup_tb.o $(B)/snapshot.o $(B)/lz4.o $(B)/dt_fixup.o $(B)/share.o $(B)/pvg_reims.o $(B)/pvg_applegfx.o $(APPLEGFX_LIB) $(B)/curl_android.o $(B)/fetch.o $(LZFSE_OBJ) $(B)/vm.o $(B)/usb_host.o $(B)/net_slirp.o $(B)/vnc.o $(B)/audio_android.o $(B)/host_stubs.o $(B)/libhengevm.a $(B)/libhengerestore.a
 	$(CC) $(CFLAGS) $(filter-out $(B)/libhengerestore.a,$^) $(RESTORE_LIBS) $(SLIRP_LIBS) $(LIBS) $(APPLEGFX_VK_LIBS) -Wl,--wrap=curl_easy_init -o $@
 	python3 android/nosyscall.py $@
 

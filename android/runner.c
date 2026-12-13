@@ -6,6 +6,7 @@
 #include "fetch.h"
 #include "install.h"
 #include "gunyah.h"
+#include "droidvm.h"
 #include "machine.h"
 #include "cpu.h"
 #include "vmapple.h"
@@ -207,6 +208,8 @@ static void usage(void) {
     fprintf(stderr,
             "usage (both forms also take --engine jit|gunyah): hengevm-android --install FOLDER [--release 15.6.1] [--ipsw FILE] [--disk-gb 64] [--rom FILE] [--cache DIR] [--ram MB] [--cpus N]\n"
             "   or: hengevm-android --mac FOLDER (exported from Henge on iOS) [options]\n"
+            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)]\n"
+            "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
             "   or: hengevm-android --rom AVPBooter.vmapple2.bin --disk Disk.img --aux AuxiliaryStorage\n"
             "                       --ecid N --seed N [--ram MB (4096)] [--cpus N (2)] [--log 0-3] [--jit-mb MB] [--net 0|1]\n"
             "                       [--vnc PORT (5900, 0 = off)] [--gpu on|off|capture|vulkan|reims|applegfx] [--shader-dir DIR]\n"
@@ -759,7 +762,39 @@ static void end_stale_engines(void) {
     if (n) sleep(1); /* its VM torn down, its memory reclaimed */
 }
 
+/* --machine ipados: the iPadOS machine (host/droidvm.c), its own VM on Gunyah. Nothing of the Mac's is set up. */
+static volatile sig_atomic_t ipados_stopping;
+static void on_ipados_signal(int sig) {
+    (void)sig;
+    if (ipados_stopping++) _exit(130);
+    hv_droidvm_stop();
+}
+static int run_ipados(int argc, char **argv) {
+    HvDroidvmConfig c = {.ram_mb = 5120, .ncpus = 4, .data_gb = 16};
+    for (int i = 1; i + 1 < argc; i += 2) {
+        const char *a = argv[i], *v = argv[i + 1];
+        if (!strcmp(a, "--ipados-dir")) c.dir = v;
+        else if (!strcmp(a, "--ram")) c.ram_mb = strtoull(v, NULL, 0);
+        else if (!strcmp(a, "--cpus")) c.ncpus = atoi(v);
+        else if (!strcmp(a, "--data-gb")) c.data_gb = strtoull(v, NULL, 0);
+        else if (strcmp(a, "--machine") && strcmp(a, "--engine")) usage();
+    }
+    if (!c.dir) usage();
+    end_stale_engines(); /* one system at a time: a Mac still running holds the RAM and the hypervisor's VM slots */
+    signal(SIGINT, on_ipados_signal);
+    signal(SIGTERM, on_ipados_signal);
+    signal(SIGUSR2, on_ipados_signal);
+    int rc = hv_droidvm_run(&c);
+    fprintf(stderr, "hengevm: exit %d\n", rc);
+    return rc == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+    for (int i = 1; i + 1 < argc; i += 2)
+        if (!strcmp(argv[i], "--machine")) {
+            if (!strcmp(argv[i + 1], "ipados")) return run_ipados(argc, argv);
+            if (strcmp(argv[i + 1], "mac")) usage();
+        }
     int vnc_port = 5900;
     int stats_seconds = 0; /* --stats N: the engine's own statistics every N s (core/dispatch.c print_stats), as host/main.c has */
     const char *gpu = "on", *shader_dir = NULL, *engine = "jit";
@@ -792,6 +827,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--sound")) vc.no_sound = !atoi(v);
         else if (!strcmp(a, "--jit-mb")) vc.jit_bytes = (size_t)atoi(v) << 20;
         else if (!strcmp(a, "--stats")) stats_seconds = atoi(v);
+        else if (!strcmp(a, "--machine")) { /* mac: this path */ }
         else usage();
     }
     static char rom_path[1100], ipsw_path[1100], work[1100];
