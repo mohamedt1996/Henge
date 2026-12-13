@@ -190,6 +190,35 @@ jobs:
       - name: Turnip is in the APK's libraries
         run: ls -la android/apk/app/src/main/jniLibs/arm64-v8a/ && test -s android/apk/app/src/main/jniLibs/arm64-v8a/libvulkan_freedreno.so
 
+      # iPadOS machine: its UEFI firmware, built here from open source (Droid-VM/edk2-gunyah, BSD-2-Clause-Patent;
+      # the build with the virtio-gpu GOP DroidVM ships), bundled with its licence. Install iPadOS copies it from
+      # the APK's assets; Apple's images are fetched on the tablet from Apple (android/ipados_fetch.c).
+      - name: Cache edk2-gunyah
+        uses: actions/cache@v4
+        with:
+          path: ~/edk2-gunyah-out
+          key: edk2-gunyah-90c4d52c7d11485318bbb4fb9291a15ea1550ab2
+
+      - name: "iPadOS machine firmware (edk2-gunyah, from source)"
+        continue-on-error: true
+        run: |
+          set -eu
+          if [ ! -s ~/edk2-gunyah-out/edk2-gunyah.fd ]; then
+            sudo apt-get install -y -q acpica-tools uuid-dev
+            git clone -q https://github.com/Droid-VM/edk2-gunyah ~/edk2-gunyah
+            git -C ~/edk2-gunyah checkout -q 90c4d52c7d11485318bbb4fb9291a15ea1550ab2
+            (cd ~/edk2-gunyah && ./build.sh > ~/edk2-gunyah.log 2>&1) || { tail -40 ~/edk2-gunyah.log; exit 1; }
+            mkdir -p ~/edk2-gunyah-out
+            cp ~/edk2-gunyah/edk2-gunyah.fd ~/edk2-gunyah/LICENSE ~/edk2-gunyah-out/
+          fi
+          d=android/apk/app/src/main/assets/ipados
+          mkdir -p "$d"
+          cp ~/edk2-gunyah-out/edk2-gunyah.fd "$d/edk2-gunyah.fd"
+          { echo "edk2-gunyah.fd: built from https://github.com/Droid-VM/edk2-gunyah"
+            echo "commit 90c4d52c7d11485318bbb4fb9291a15ea1550ab2 (./build.sh), licence below."
+            echo; cat ~/edk2-gunyah-out/LICENSE; } > "$d/edk2-gunyah.LICENSE.txt"
+          ls -la "$d"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

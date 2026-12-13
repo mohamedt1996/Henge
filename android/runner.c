@@ -7,6 +7,7 @@
 #include "install.h"
 #include "gunyah.h"
 #include "droidvm.h"
+#include "ipados_fetch.h"
 #include "machine.h"
 #include "cpu.h"
 #include "vmapple.h"
@@ -210,6 +211,7 @@ static void usage(void) {
             "   or: hengevm-android --mac FOLDER (exported from Henge on iOS) [options]\n"
             "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)]\n"
             "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
+            "   or: hengevm-android --machine ipados --install-ipados FOLDER   (os.img and systemos.img from Apple's restore image)\n"
             "   or: hengevm-android --rom AVPBooter.vmapple2.bin --disk Disk.img --aux AuxiliaryStorage\n"
             "                       --ecid N --seed N [--ram MB (4096)] [--cpus N (2)] [--log 0-3] [--jit-mb MB] [--net 0|1]\n"
             "                       [--vnc PORT (5900, 0 = off)] [--gpu on|off|capture|vulkan|reims|applegfx] [--shader-dir DIR]\n"
@@ -774,6 +776,12 @@ static int run_ipados(int argc, char **argv) {
     for (int i = 1; i + 1 < argc; i += 2) {
         const char *a = argv[i], *v = argv[i + 1];
         if (!strcmp(a, "--ipados-dir")) c.dir = v;
+        else if (!strcmp(a, "--install-ipados")) {
+            curl_global_init_all();
+            int rc = hv_ipados_fetch(v);
+            fprintf(stderr, "hengevm: exit %d\n", rc);
+            return rc == 0 ? 0 : 1;
+        }
         else if (!strcmp(a, "--ram")) c.ram_mb = strtoull(v, NULL, 0);
         else if (!strcmp(a, "--cpus")) c.ncpus = atoi(v);
         else if (!strcmp(a, "--data-gb")) c.data_gb = strtoull(v, NULL, 0);

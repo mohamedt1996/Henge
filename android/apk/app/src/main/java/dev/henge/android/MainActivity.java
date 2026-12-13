@@ -296,17 +296,48 @@ public class MainActivity extends Activity {
             ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 1000);
             return;
         }
+        if (VmService.ipadosInstalling()) {
+            String log = ipadosLog(), line = ipadosInstallLine(log);
+            Matcher m = Pattern.compile("\\(([0-9]+)%\\)").matcher(line);
+            c.addView(text("Installing iPadOS", 22, TEXT, true));
+            c.addView(gap(6));
+            c.addView(text(line.isEmpty() ? "Starting" : line, 14, DIM, false));
+            c.addView(gap(10));
+            c.addView(bar(m.find() ? Integer.parseInt(m.group(1)) / 100.0 : 0, 7));
+            c.addView(gap(10));
+            c.addView(text("From Apple's own servers, about 10 GB. Keep Henge open; Stop and Install again picks up where it was.", 13, DIM, false));
+            c.addView(gap(10));
+            c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
+            page.addView(c);
+            ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 1000);
+            return;
+        }
         if (!installed) {
+            boolean fetched = VmService.ipadosFetched(this);
             c.addView(text("No iPadOS yet", 22, TEXT, true));
             c.addView(gap(6));
-            c.addView(text("Pick the files of your own build of DroidVM's iPadOS board (UniXNU-droidvm, ipados27): "
-                    + "the UEFI firmware (.fd), droidvm-disk.img, os.img and systemos.img. They are copied into iPadOS's own "
-                    + "folder, apart from the Mac. Henge has no Apple files of its own.", 14, DIM, false));
+            c.addView(text(fetched
+                    ? "iPadOS 27.0.1 and its firmware are here. One file is left: the boot disk (droidvm-disk.img). It is made "
+                      + "from Apple's files for one tablet, so it can't be downloaded: pick your own build of it "
+                      + "(UniXNU-droidvm, ipados27)."
+                    : "Install iPadOS downloads iPadOS 27.0.1 from Apple onto this tablet (about 10 GB; up to 18 GB free space "
+                      + "while it unpacks, 16 GB after) and adds its firmware, built from open source. The boot disk "
+                      + "(droidvm-disk.img) can't be downloaded: you pick your own build of it after.", 14, DIM, false));
             c.addView(gap(6));
             c.addView(text("Missing: " + missingIpados(), 13, WARN, false));
+            String last = VmService.state;
+            if (last != null && last.startsWith("install stopped")) {
+                String why = ipadosInstallLine(ipadosLog());
+                c.addView(gap(6));
+                c.addView(text("The last install stopped" + (why.isEmpty() ? "." : ": " + why), 13, BAD, false));
+            }
             if (ipadosImportError != null) { c.addView(gap(6)); c.addView(text(ipadosImportError, 13, BAD, false)); }
             c.addView(gap(14));
-            c.addView(primary("Install iPadOS", !busy, v -> pickIpados()));
+            if (fetched) c.addView(primary("Pick the boot disk", !busy, v -> pickIpados()));
+            else c.addView(primary("Install iPadOS", !busy, v -> installIpados()));
+            if (busy) { c.addView(gap(6)); c.addView(text("Stop the Mac first: one system runs at a time.", 13, DIM, false)); }
+            c.addView(gap(10));
+            c.addView(link("Pick iPadOS's files by hand…", v -> pickIpados()));
             page.addView(c);
             return;
         }
@@ -404,6 +435,30 @@ public class MainActivity extends Activity {
             ipadosImporting = null;
             ui.post(() -> render(true));
         }, "ipados-import").start();
+    }
+
+    private void installIpados() {
+        Intent i = new Intent(this, VmService.class);
+        i.putExtra(VmService.EXTRA_MODE, "ipados-install");
+        startForegroundService(i);
+        ui.postDelayed(() -> render(true), 1000);
+    }
+
+    private String ipadosLog() {
+        File f = VmService.logFile(this);
+        String log = read(f, f.length() - 64 * 1024);
+        int at = log.lastIndexOf("=== iPadOS: install");
+        return at < 0 ? "" : log.substring(at);
+    }
+
+    /** The install's latest line ("downloading iPadOS 1.2 / 8.3 GB (14%) 30.1 MB/s", "unpacking …", a failure). */
+    private static String ipadosInstallLine(String log) {
+        int i = log.lastIndexOf("henge: ");
+        if (i < 0) return "";
+        int end = i + 7;
+        while (end < log.length() && log.charAt(end) != '\n' && log.charAt(end) != '\r') end++;
+        String l = log.substring(i + 7, end).trim();
+        return l.isEmpty() ? l : Character.toUpperCase(l.charAt(0)) + l.substring(1);
     }
 
     private void launchIpados() {

@@ -3,17 +3,30 @@
 Henge for Android can run a second system beside the Mac: DroidVM's iPadOS 27 board
 (UniXNU-droidvm, `ipados27`, arm64e) on the tablet's Gunyah hypervisor. One system runs at a time.
 
-## What the user supplies
+## Where its files come from
 
-Henge ships no Apple files. The user builds DroidVM's iPadOS board themselves and picks its files in
-the app (Macs tab > iPadOS > Install iPadOS). They are copied to the app's own `files/ipados/`:
+Henge hosts no Apple files. Macs tab > iPadOS > Install iPadOS gets what it can by itself, into the app's own
+`files/ipados/`:
 
-| File | What it is |
+| File | Where it comes from |
 |---|---|
-| `edk2-gunyah.fd` | the UEFI firmware (any picked `.fd` is saved under this name) |
-| `droidvm-disk.img` | the FAT payload disk: UniXNU.efi, DarwinBoot.efi, the kernel |
-| `os.img`, `systemos.img` | the read-only system disks |
+| `edk2-gunyah.fd` | the UEFI firmware, built in CI from [Droid-VM/edk2-gunyah](https://github.com/Droid-VM/edk2-gunyah) at 90c4d52 (BSD-2-Clause-Patent, licence beside it in the APK's assets) and copied from the APK |
+| `os.img`, `systemos.img` | fetched on the tablet from Apple's iPadOS 27.0.1 (24A446) restore image on updates.cdn-apple.com, as below |
+| `droidvm-disk.img` | **picked by the user**: UniXNU's boot disk (UniXNU.efi, DarwinBoot.efi, the kernel collection with Apple's kexts, the device tree, the trust bundle, a Data seed). It is made from Apple's files for one tablet (`--unique-chip-id`), so it can't be downloaded or shipped |
 | `data-store.img` | the Data store; Henge makes it on first run (sparse, 16 GB, DroidVM's label) |
+
+`hengevm-android --machine ipados --install-ipados DIR` (android/ipados_fetch.c), as the app, no root:
+
+1. the restore image's zip directory is read with ranged requests (EOCD, zip64), which gives each member's bytes;
+2. the member (`043-68950-668.dmg.aea` for os.img, `043-69086-713.dmg.aea` for systemos.img) is downloaded over
+   8 connections, resumable (`.part` and `.part.map`);
+3. its key is fetched the way Apple's own tools do: the archive's auth data names a key URL, which must be on
+   `https://wkms-public.apple.com/`; that P-256 key opens (HPKE, RFC 9180) the wrapped key in the archive;
+4. the archive is decrypted (AEA profile 1: HKDF-SHA256 key tree, AES-256-CTR, HMAC-SHA256 on every header and
+   segment, LZFSE), checked against the expected SHA-256, and deleted. os.img first: about 18 GB free at the peak,
+   16 GB when done.
+
+Files can still be picked by hand (any picked `.fd` is saved as the firmware; other files by their exact names).
 
 ## How it runs
 
