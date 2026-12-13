@@ -9,7 +9,7 @@
 set -eu
 
 M2V_REPO=https://github.com/steelbrain/metal2vulkan
-M2V_REV=12dc61d746767e914573bec62ed0fdf4bcf17ffd # the rev reims-vgpu f4a6ae562 (master, 2026-12-10) names
+M2V_REV=be289d6d80ebe0f837402283ef1805ba4ab09677 # the rev reims-vgpu d06718de7 (master, 2026-12-12) names
 TOOLCHAIN=nightly-2026-11-03                     # metal2vulkan's rust-toolchain.toml at that rev
 API=29
 HERE=$(cd "$(dirname "$0")" && pwd)
