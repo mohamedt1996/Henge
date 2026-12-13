@@ -48,6 +48,10 @@ public class VmService extends Service {
     public static volatile String machine = "mac";
     public static boolean ipadosRunning() { return busy() && "ipados".equals(machine); }
     public static boolean ipadosInstalling() { return ipadosRunning() && "installing-ipados".equals(state); }
+    /** Build the Data seed (android/ipados_data.c): the engine, as the app, writes data-seed.dbr and seed.json in
+     *  ipadosDir from os.img's /private/var; under a second, nothing runs. */
+    public static boolean ipadosBuildingData() { return ipadosRunning() && "building-ipados-data".equals(state); }
+    public static final String EXTRA_DATA_UUID = "dataUuid";
     /** The files Install iPadOS gets by itself (the rest is the boot disk, which the user picks). */
     public static final String[] IPADOS_FETCHED = {"edk2-gunyah.fd", "os.img", "systemos.img"};
     public static boolean ipadosFetched(Context c) {
@@ -222,7 +226,7 @@ public class VmService extends Service {
         int ram = intent.getIntExtra(EXTRA_RAM, 4096), cpus = intent.getIntExtra(EXTRA_CPUS, 2);
         String release = intent.getStringExtra(EXTRA_RELEASE);
         startForeground(1, notification("install".equals(mode) ? "Installing macOS" : "ipados-install".equals(mode) ? "Installing iPadOS"
-                : "ipados".equals(mode) ? "iPadOS running" : "Mac running"),
+                : "ipados-data".equals(mode) ? "Building iPadOS's Data seed" : "ipados".equals(mode) ? "iPadOS running" : "Mac running"),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "henge:vm");
@@ -236,6 +240,13 @@ public class VmService extends Service {
             machine = "ipados";
             state = "installing-ipados"; // not "installing": that is the Mac's install (MainActivity.installing)
             new Thread(this::installIpados, "engine").start();
+            return START_NOT_STICKY;
+        }
+        if ("ipados-data".equals(mode)) {
+            machine = "ipados";
+            state = "building-ipados-data";
+            String uuid = intent.getStringExtra(EXTRA_DATA_UUID);
+            new Thread(() -> buildIpadosData(uuid), "engine").start();
             return START_NOT_STICKY;
         }
         if ("ipados".equals(mode)) {
@@ -645,6 +656,38 @@ public class VmService extends Service {
         appendLog(log, "henge app: iPadOS install: the engine exited (" + code + ")");
         exportLog(this);
         state = code == 0 ? "stopped" : "install stopped (" + code + ")";
+        process = null;
+        machine = "mac";
+        if (wake != null && wake.isHeld()) wake.release();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    /** Build iPadOS's Data seed: the engine (as the app, no root) reads os.img and writes data-seed.dbr and seed.json in
+     *  ipadosDir for the kernel's owner Data volume UUID (runner.c --build-ipados-data); its lines go to the log. */
+    private void buildIpadosData(String uuid) {
+        File files = getFilesDir(), dir = ipadosDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
+        appendLog(log, "\n=== iPadOS: Data seed for " + uuid);
+        int code = -1;
+        try {
+            String engine = getApplicationInfo().nativeLibraryDir + "/libhengevm.so";
+            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", "echo $$ > \"$HENGE_PID\"; exec \"$0\" \"$@\"",
+                    engine, "--machine", "ipados", "--build-ipados-data", dir.getPath(), "--data-uuid", uuid == null ? "" : uuid);
+            pb.directory(files);
+            pb.environment().put("HOME", files.getPath());
+            pb.environment().put("TMPDIR", getCacheDir().getPath());
+            pb.environment().put("HENGE_PID", pidFile.getPath());
+            pb.environment().put("GLIBC_TUNABLES", "glibc.pthread.rseq=0");
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+            process = pb.start();
+            code = process.waitFor();
+        } catch (Exception e) {
+            appendLog(log, "henge app: could not start the engine: " + e);
+        }
+        appendLog(log, "henge app: iPadOS Data seed: the engine exited (" + code + ")");
+        exportLog(this);
+        state = code == 0 ? "stopped" : "data seed stopped (" + code + ")";
         process = null;
         machine = "mac";
         if (wake != null && wake.isHeld()) wake.release();
@@ -1521,7 +1564,7 @@ public class VmService extends Service {
     public static void stop(Context c) {
         try {
             int pid = Integer.parseInt(new String(Files.readAllBytes(new File(c.getFilesDir(), "engine.pid").toPath())).trim());
-            if (ipadosInstalling()) { Process p = process; if (p != null) p.destroy(); return; } // resumes next time
+            if (ipadosInstalling() || ipadosBuildingData()) { Process p = process; if (p != null) p.destroy(); return; } // resumes next time
             if ("ipados".equals(machine)) { signal(c, pid, 15); return; } // the engine ends the VM (android/runner.c)
             boolean save = !gunyah() && instantResume(c) && "running".equals(state);
             boolean ask = !save && "running".equals(state) && shutdownAsked == 0 && knowsShutDown(c);

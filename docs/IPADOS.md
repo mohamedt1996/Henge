@@ -45,6 +45,12 @@ check ran with that bit added to its mask), an independent reader (all 229 entri
 contents, owners, modes, flags and times) and DarwinBoot's packed_ramdisk.py. `--no-expanded-records` leaves the
 feature out. Not yet: the Metal plugin the board adds with `--plugin`.
 
+In the app, the iPadOS card has **Build the Data seed** once os.img is there: it asks for the kernel's Data volume
+UUID (kept for next time), runs the engine as the app (no root, under a second), and shows what was built from
+`seed.json`. **Save a copy of the Data seed…** writes `data-seed.dbr` wherever the user picks, for their own
+`droidvm-disk.img` build (UniXNU's payload.py, `--packed-data-ramdisk`). It stays on the tablet otherwise; Henge
+never uploads or ships it.
+
 Files can still be picked by hand (any picked `.fd` is saved as the firmware; other files by their exact names).
 
 ## How it runs

@@ -312,6 +312,17 @@ public class MainActivity extends Activity {
             ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 1000);
             return;
         }
+        if (VmService.ipadosBuildingData()) {
+            String line = ipadosInstallLine(ipadosLog("=== iPadOS: Data seed"));
+            c.addView(text("Building the Data seed", 22, TEXT, true));
+            c.addView(gap(6));
+            c.addView(text(line.isEmpty() ? "Starting" : line, 14, DIM, false));
+            c.addView(gap(10));
+            c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
+            page.addView(c);
+            ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 500);
+            return;
+        }
         if (!installed) {
             boolean fetched = VmService.ipadosFetched(this);
             c.addView(text("No iPadOS yet", 22, TEXT, true));
@@ -336,6 +347,7 @@ public class MainActivity extends Activity {
             if (fetched) c.addView(primary("Pick the boot disk", !busy, v -> pickIpados()));
             else c.addView(primary("Install iPadOS", !busy, v -> installIpados()));
             if (busy) { c.addView(gap(6)); c.addView(text("Stop the Mac first: one system runs at a time.", 13, DIM, false)); }
+            if (fetched) ipadosDataSeed(c, busy);
             c.addView(gap(10));
             c.addView(link("Pick iPadOS's files by hand…", v -> pickIpados()));
             page.addView(c);
@@ -359,6 +371,7 @@ public class MainActivity extends Activity {
             c.addView(gap(10));
             c.addView(choiceRow("Memory", new String[]{"3 GB", "4 GB", "5 GB", "6 GB"}, Math.max(0, Math.min(3, ipadosRamMb() / 1024 - 3)),
                     i -> { prefs.edit().putInt("ipadosRamMB", (i + 3) * 1024).apply(); render(true); }));
+            ipadosDataSeed(c, busy);
             c.addView(gap(10));
             c.addView(link("Replace iPadOS's files…", v -> pickIpados()));
             c.addView(gap(10));
@@ -369,6 +382,100 @@ public class MainActivity extends Activity {
         }
         page.addView(c);
         if (running) { page.addView(gap(10)); page.addView(logCard(14, false)); }
+    }
+
+    // MARK: iPadOS's Data seed (android/ipados_data.c, docs/IPADOS.md "Data seed")
+
+    private static final int SAVE_IPADOS_DATA = 10;
+    private static final Pattern UUID_RE = Pattern.compile("[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}");
+
+    /** The card's Data seed part: what was built (seed.json), the last failure, Build, and Save a copy. Needs os.img. */
+    private void ipadosDataSeed(LinearLayout c, boolean busy) {
+        File dir = VmService.ipadosDir(this), seed = new File(dir, "data-seed.dbr"), rec = new File(dir, "seed.json");
+        c.addView(gap(14));
+        c.addView(hairline());
+        c.addView(gap(12));
+        String info = null;
+        if (seed.isFile() && rec.isFile()) {
+            try {
+                org.json.JSONObject j = new org.json.JSONObject(read(rec, 0));
+                info = "Data seed ready: " + j.optInt("files") + " files, " + j.optInt("folders") + " folders, "
+                        + j.optInt("seed_gib") + " GB, from iPadOS " + j.optString("build") + ". Volume UUID "
+                        + j.optString("volume_uuid") + ".";
+            } catch (Exception e) { info = null; }
+        }
+        c.addView(text(info != null ? info
+                : "Data seed: not built yet. It is iPadOS's first Data disk, made here from os.img for the volume UUID "
+                  + "your kernel mounts.", 13, info != null ? GOOD : DIM, false));
+        String last = VmService.state;
+        if (last != null && last.startsWith("data seed stopped")) {
+            String why = ipadosInstallLine(ipadosLog("=== iPadOS: Data seed"));
+            c.addView(gap(6));
+            c.addView(text("The last build stopped" + (why.isEmpty() ? "." : ": " + why), 13, BAD, false));
+        }
+        c.addView(gap(10));
+        c.addView(secondary(info != null ? "Build the Data seed again" : "Build the Data seed", busy ? DIM : TEXT,
+                v -> { if (!VmService.busy()) askIpadosDataUuid(); }));
+        if (info != null) {
+            c.addView(gap(10));
+            c.addView(link("Save a copy of the Data seed…", v -> {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/octet-stream");
+                i.putExtra(Intent.EXTRA_TITLE, "data-seed.dbr");
+                startActivityForResult(i, SAVE_IPADOS_DATA);
+            }));
+        }
+    }
+
+    /** The kernel's owner Data volume UUID (CONFIG_XNU_OWNER_DATA_VOLUME_UUID): the kernel mounts Data by it. */
+    private void askIpadosDataUuid() {
+        android.widget.EditText f = new android.widget.EditText(this);
+        f.setSingleLine(true);
+        f.setHint("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX");
+        f.setText(prefs.getString("ipadosDataUuid", ""));
+        f.setTypeface(Typeface.MONOSPACE);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+        box.addView(f);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("Build the Data seed")
+                .setMessage("The Data volume UUID your kernel was built with (CONFIG_XNU_OWNER_DATA_VOLUME_UUID in your "
+                        + "UniXNU build). The seed only mounts if they match.")
+                .setView(box)
+                .setPositiveButton("Build", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String u = f.getText().toString().trim();
+            if (!UUID_RE.matcher(u).matches()) { f.setError("A UUID: 8-4-4-4-12 hex digits"); return; }
+            u = u.toUpperCase(java.util.Locale.US);
+            prefs.edit().putString("ipadosDataUuid", u).apply();
+            d.dismiss();
+            Intent i = new Intent(this, VmService.class);
+            i.putExtra(VmService.EXTRA_MODE, "ipados-data");
+            i.putExtra(VmService.EXTRA_DATA_UUID, u);
+            startForegroundService(i);
+            ui.postDelayed(() -> render(true), 300);
+        }));
+        d.show();
+    }
+
+    private void saveIpadosData(Uri to) {
+        File from = new File(VmService.ipadosDir(this), "data-seed.dbr");
+        new Thread(() -> {
+            String msg;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(from);
+                 java.io.OutputStream out = getContentResolver().openOutputStream(to)) {
+                byte[] buf = new byte[1 << 16];
+                for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
+                msg = "Saved the Data seed";
+            } catch (Exception e) {
+                msg = "Could not save it: " + e.getMessage();
+            }
+            String m = msg;
+            ui.post(() -> android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show());
+        }, "ipados-data-save").start();
     }
 
     private String missingIpados() {
@@ -444,10 +551,12 @@ public class MainActivity extends Activity {
         ui.postDelayed(() -> render(true), 1000);
     }
 
-    private String ipadosLog() {
+    private String ipadosLog() { return ipadosLog("=== iPadOS: install"); }
+
+    private String ipadosLog(String header) {
         File f = VmService.logFile(this);
         String log = read(f, f.length() - 64 * 1024);
-        int at = log.lastIndexOf("=== iPadOS: install");
+        int at = log.lastIndexOf(header);
         return at < 0 ? "" : log.substring(at);
     }
 
@@ -1300,6 +1409,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_IPADOS_DATA) {
+            if (result == RESULT_OK && data != null && data.getData() != null) saveIpadosData(data.getData());
+            return;
+        }
         if (request == PICK_IPADOS) {
             if (result == RESULT_OK && data != null) importIpados(data);
             return;
