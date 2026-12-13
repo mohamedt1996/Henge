@@ -12,8 +12,10 @@
       layout apfsprogs' mkapfs makes, its file-system, extent-reference and object-map trees built bottom-up);
    4. it is packed as DarwinBoot's DBRDISK1 (only its nonzero pages), the format the board's data ramdisk takes.
 
-   Not yet: APFS expanded records (incompatible feature 0x200, newfs_apfs -x). Without them the board's notes say
-   only the app switcher's cards come out blank.
+   The volume has expanded records (incompatible feature 0x200, newfs_apfs -x), as an iPadOS 27 device's Data has:
+   without them APFS will not mark a compressed file purgeable, and SplashBoard drops the app snapshots it cannot mark.
+   On a new volume the feature is the flag alone: iPadOS 27's apfs_newfs sets it and creates nothing else; the
+   records it allows (key type 15, an expanded type after the header) are written later by APFS itself.
 
    On-disk format: Apple's "Apple File System Reference"; layout and spaceman values as in apfsprogs' mkapfs (GPL-2.0). */
 #include "ipados_data.h"
@@ -1495,6 +1497,7 @@ typedef struct {
     u64 blocks;
     const u8 *vol_uuid;
     Ent *root;          /* volume root (2) */
+    int expanded;
 } Layout;
 
 static void write_container(Img *m, Layout *L, IpadosDataReport *rep)
@@ -1610,7 +1613,7 @@ static void write_container(Img *m, Layout *L, IpadosDataReport *rep)
     u8 *v = img_block(m, VOL_BNO);
     memcpy(v + 32, "APSB", 4);
     p64(v + 40, 2);            /* hard-link map records */
-    p64(v + 56, 0x8);          /* normalization-insensitive (case-sensitive) */
+    p64(v + 56, 0x8 | (L->expanded ? 0x200 : 0));   /* normalization-insensitive (case-sensitive); expanded records */
     p64(v + 88, fs_alloc);
     p16(v + 96, 5);            /* meta crypto: version 5.0, class F, revision 1 */
     p32(v + 104, 6);
@@ -1944,7 +1947,7 @@ int hv_ipados_data(const IpadosDataOptions *opt, IpadosDataReport *rep)
     fprintf(stderr, "henge: %d files (%llu KB), %d folders, %d symlinks from os.img%s\n", c.files,
             (unsigned long long)(c.bytes >> 10), c.dirs, c.links, c.skipped ? " (special files left out)" : "");
     seed_edits(root, opt->build);
-    Layout L = { (u64)opt->gib << 18, opt->vol_uuid, root };
+    Layout L = { (u64)opt->gib << 18, opt->vol_uuid, root, !opt->no_expanded_records };
     fprintf(stderr, "henge: writing the Data disk (%d GB container)\n", opt->gib);
     write_container(&img, &L, rep);
     img_output(&img, opt->out, opt->raw);
@@ -1959,7 +1962,7 @@ int hv_ipados_data(const IpadosDataOptions *opt, IpadosDataReport *rep)
 int main(int argc, char **argv)
 {
     if (argc < 5) {
-        fprintf(stderr, "usage: %s OS.IMG OUT BUILD VOLUME-UUID [GIB] [--raw]\n", argv[0]);
+        fprintf(stderr, "usage: %s OS.IMG OUT BUILD VOLUME-UUID [GIB] [--raw] [--no-expanded-records]\n", argv[0]);
         return 2;
     }
     u8 uuid[16];
@@ -1969,10 +1972,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "bad UUID\n");
         return 2;
     }
-    IpadosDataOptions o = { argv[1], argv[2], argv[3], uuid, argc > 5 && argv[5][0] != '-' ? atoi(argv[5]) : 2, 0 };
+    IpadosDataOptions o = { argv[1], argv[2], argv[3], uuid, argc > 5 && argv[5][0] != '-' ? atoi(argv[5]) : 2, 0, 0 };
     for (int i = 5; i < argc; i++)
         if (!strcmp(argv[i], "--raw"))
             o.raw = 1;
+        else if (!strcmp(argv[i], "--no-expanded-records"))
+            o.no_expanded_records = 1;
     IpadosDataReport r;
     if (hv_ipados_data(&o, &r))
         return 1;

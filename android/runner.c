@@ -794,13 +794,13 @@ static int build_ipados_data(int argc, char **argv, const char *dir) {
     snprintf(os_img, sizeof os_img, "%s/os.img", dir);
     snprintf(out, sizeof out, "%s/data-seed.dbr", dir);
     snprintf(rec, sizeof rec, "%s/seed.json", dir);
-    IpadosDataOptions o = {os_img, out, HV_IPADOS_BUILD, uuid, gib, 0};
+    IpadosDataOptions o = {os_img, out, HV_IPADOS_BUILD, uuid, gib, 0, 0};
     IpadosDataReport r;
     int rc = hv_ipados_data(&o, &r);
     if (!rc) {
         FILE *f = fopen(rec, "w");
         if (!f || fprintf(f, "{\n  \"build\": \"%s\",\n  \"volume_uuid\": \"%s\",\n  \"seed\": \"data-seed.dbr\",\n"
-                             "  \"seed_gib\": %d,\n  \"files\": %d,\n  \"folders\": %d,\n  \"symlinks\": %d\n}\n",
+                             "  \"seed_gib\": %d,\n  \"expanded_records\": true,\n  \"files\": %d,\n  \"folders\": %d,\n  \"symlinks\": %d\n}\n",
                           HV_IPADOS_BUILD, uuid_s, gib, r.files, r.folders, r.symlinks) < 0 || fclose(f))
             rc = -1;
     }

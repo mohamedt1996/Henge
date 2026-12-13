@@ -35,12 +35,15 @@ writes `DIR/data-seed.dbr` and `DIR/seed.json`, what the board's build-droidvm-d
 2. the runtime folders are added, Setup is marked done for 24A446 (seed-data-skip-setup.py's preferences), the
    board's preferences are set (seed-data-prefs.py), and SystemConfiguration gets an Ethernet service on en0, DHCP;
 3. a 2 GB APFS container is written in one pass: one case-sensitive volume, OwnerData, with the given UUID, which
-   must be the kernel's `CONFIG_XNU_OWNER_DATA_VOLUME_UUID` (the kernel mounts Data by it);
+   must be the kernel's `CONFIG_XNU_OWNER_DATA_VOLUME_UUID` (the kernel mounts Data by it), and with APFS expanded
+   records (incompatible feature 0x200, `newfs_apfs -x`), as the board's seed has. In iPadOS 27's APFS, `apfs_newfs`
+   only sets that flag for a new volume; the records it allows (key type 15) are written later by APFS itself;
 4. it is packed as DarwinBoot's DBRDISK1 (its nonzero pages only; about 1 MB).
 
-Checked against os.img 24A446 with apfsprogs' apfsck (no problems with -cuw), an independent reader (all 229 entries
-of `/private/var` match in contents, owners, modes, flags and times) and DarwinBoot's packed_ramdisk.py.
-Not yet: APFS expanded records (`newfs_apfs -x`), and the Metal plugin the board adds with `--plugin`.
+Checked against os.img 24A446 with apfsprogs' apfsck (no problems with -cuw; it does not know feature 0x200, so the
+check ran with that bit added to its mask), an independent reader (all 229 entries of `/private/var` match in
+contents, owners, modes, flags and times) and DarwinBoot's packed_ramdisk.py. `--no-expanded-records` leaves the
+feature out. Not yet: the Metal plugin the board adds with `--plugin`.
 
 Files can still be picked by hand (any picked `.fd` is saved as the firmware; other files by their exact names).
 

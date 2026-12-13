@@ -11,6 +11,7 @@ typedef struct {
     const uint8_t *vol_uuid;  /* 16 bytes: the Data volume's UUID */
     int gib;                  /* container size in GiB */
     int raw;
+    int no_expanded_records;  /* leave out APFS expanded records (incompatible feature 0x200), which the board's seed has */
 } IpadosDataOptions;
 
 typedef struct {
