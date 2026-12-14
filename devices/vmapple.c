@@ -46,6 +46,14 @@ __attribute__((weak)) int hv_pvg_applegfx_create(HvMachine *m, HvGic *gic, uint6
 
 #define ROM_SIZE 0x00100000ull
 
+uint64_t hv_vmapple_mem = VMAPPLE_MEM_VZ;
+static int ambrosia;
+void hv_vmapple_set_ambrosia(int on) {
+    ambrosia = on != 0;
+    hv_vmapple_mem = ambrosia ? VMAPPLE_MEM_AMBROSIA : VMAPPLE_MEM_VZ;
+}
+int hv_vmapple_ambrosia(void) { return ambrosia; }
+
 /* pvpanic (MMIO): reads give the events supported, as QEMU's default
    (panicked, crash loaded); a write reports one. */
 static uint64_t pvpanic_read(void *opaque, uint64_t off, unsigned size) {
@@ -545,7 +553,8 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     hv_machine_add_mmio(m, VMAPPLE_PVPANIC, 2, b, pvpanic_read, pvpanic_write, "pvpanic");
     /* HV_NO_GPU (experiment): no paravirtual GPU. Its registers read as zero and ignore writes, so
        macOS's driver finds no device instead of faulting, and macOS may fall back to the plain framebuffer. */
-    if (getenv("HV_NO_GPU")) {
+    /* Ambrosia takes the gfx and iosurface-mapper nodes out of the device tree: nothing drives these registers. */
+    if (getenv("HV_NO_GPU") || ambrosia) {
         hv_machine_add_mmio(m, VMAPPLE_GFX, 0x10000, NULL, NULL, NULL, "gfx-absent");
         hv_machine_add_mmio(m, VMAPPLE_IOSFC, 0x10000, NULL, NULL, NULL, "iosurface-absent");
     } else {
@@ -560,8 +569,8 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     HvCfgParams p = *cfg;
     p.ram_size = ram_size;
     b->cfg = hv_cfg_create(m, VMAPPLE_CONFIG, &p);
-    b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO, 0x1fff0000,
-                             32 + VMAPPLE_IRQ_PCIE);
+    b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO,
+                             ambrosia ? VMAPPLE_PCIE_MMIO_AMBROSIA_SIZE : VMAPPLE_PCIE_MMIO_VZ_SIZE, 32 + VMAPPLE_IRQ_PCIE);
     /* Same order as QEMU's documented command line: aux, root, then the NIC. */
     if (aux) b->aux_blk = hv_virtio_blk_create(m, b->pcie, aux, HV_VBLK_AUX);
     if (root) b->root_blk = hv_virtio_blk_create(m, b->pcie, root, HV_VBLK_ROOT);

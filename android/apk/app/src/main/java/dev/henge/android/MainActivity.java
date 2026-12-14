@@ -254,10 +254,10 @@ public class MainActivity extends Activity {
             hero.addView(gap(10));
             // 0.3.112: Shut Down asks macOS to shut down; while it does, the same button ends the Mac at once.
             String stopLabel = VmService.shuttingDown() ? "Force Stop"
-                    : VmService.instantResume(this) && !VmService.gunyah() ? "Save & Stop" : "Shut Down";
+                    : VmService.instantResume(this) && !VmService.gunyah() && !VmService.ambrosiaRun ? "Save & Stop" : "Shut Down";
             hero.addView(secondary(stopLabel, BAD, v -> VmService.stop(this)));
         } else {
-            boolean saved = VmService.instantResume(this) && !VmService.gunyah() && VmService.resumeFile(this).exists();
+            boolean saved = VmService.instantResume(this) && !VmService.gunyah() && !VmService.ambrosiaChosen(this) && VmService.resumeFile(this).exists();
             hero.addView(primary(saved ? "▶  Resume" : "▶  Start", !busy, v -> launch("run")));
         }
         page.addView(hero);
@@ -870,6 +870,22 @@ public class MainActivity extends Activity {
         TextView enote = text(ENGINE_NOTES[Math.max(0, java.util.Arrays.asList(ENGINE_MODES).indexOf(engineMode()))], 13, DIM, false);
         enote.setPadding(dp(17), 0, dp(17), dp(12));
         c.addView(enote);
+        c.addView(hairline());
+        // 0.3.131: Ambrosia (github.com/steelbrain/ambrosia), the open boot firmware, in place of Apple's boot ROM and iBoot.
+        final boolean amb = "ambrosia".equals(prefs.getString("bootFirmware", "apple"));
+        c.addView(choiceRow("Boot firmware", new String[]{"Apple", "Ambrosia"}, amb ? 1 : 0,
+                i -> { prefs.edit().putString("bootFirmware", i == 1 ? "ambrosia" : "apple").apply(); render(true); }));
+        TextView fwnote = text(!VmService.ambrosiaBundled(this)
+                ? "Ambrosia is not in this build of the app."
+                : amb
+                ? "Experimental. The installed macOS starts through Ambrosia, an open boot firmware, instead of Apple's boot ROM "
+                    + "and iBoot: the first step of the new GPU runtime. The Mac's memory moves to 4 GB and Apple's display goes "
+                    + "away, so the screen stays without a desktop for now; the boot shows in the log (\"ambrosia:\" lines, then "
+                    + "the kernel's). CPU engine JIT only. Instant resume is off with it, and a saved Mac is not resumed. Graphics "
+                    + "is off. Installing still uses Apple's."
+                : "Apple: the boot ROM and iBoot, as always. Ambrosia is the experiment for the new GPU runtime.", 13, DIM, false);
+        fwnote.setPadding(dp(17), 0, dp(17), dp(12));
+        c.addView(fwnote);
         c.addView(hairline());
         if ("gunyah".equals(engineMode())) { // 0.3.113; 0.3.116: Exact by default; 0.3.119: 24 MHz (host/gunyah.c)
             final String clock = prefs.getString("gunyahClock116", "exact");

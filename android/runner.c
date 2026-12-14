@@ -852,6 +852,25 @@ int main(int argc, char **argv) {
     int gunyah = !strcmp(engine, "gunyah");
     if (gunyah) end_stale_engines();
     if (!gunyah && strcmp(engine, "jit")) usage();
+    /* 0.3.131, experimental: HV_AMBROSIA=<ambrosia.bin> boots the installed Mac through Ambrosia
+       (github.com/steelbrain/ambrosia), the open boot firmware, in place of AVPBooter and iBoot: RAM at 4 GiB, the PCIe
+       window up to it, no paravirtual display (Ambrosia takes it out of the device tree). HV_AMBROSIA_BUNDLE=<cpio>: its
+       configuration bundle (config.plist: boot arguments, kexts, a graphics driver module). */
+    const char *ambrosia = getenv("HV_AMBROSIA");
+    if (ambrosia && *ambrosia) {
+        if (install_dir) {
+            fprintf(stderr, "hengevm: ambrosia: not for installing; installing with the usual boot ROM\n");
+            ambrosia = NULL;
+        } else if (gunyah) {
+            fprintf(stderr, "hengevm: ambrosia: needs the JIT engine (Gunyah's hand-over follows iBoot's steps)\n");
+            return 1;
+        } else if (access(ambrosia, R_OK) != 0) {
+            fprintf(stderr, "hengevm: ambrosia: cannot read %s\n", ambrosia);
+            return 1;
+        }
+    } else {
+        ambrosia = NULL;
+    }
     if (gunyah) {
         /* Henge's CPUs run the boot ROM and iBoot, Gunyah's the Mac from the jump into the kernel on (host/gunyah.c).
            The Mac's RAM must be a memfd in 2 MB pages that Gunyah can be given: henge-reserve's when it holds it
@@ -952,6 +971,14 @@ int main(int argc, char **argv) {
         } else {
             fprintf(stderr, "hengevm: shared folder: no socket at %s\n", share_sock);
         }
+    }
+    if (ambrosia) {
+        vc.rom = ambrosia, vc.ambrosia = 1;
+        const char *bundle = getenv("HV_AMBROSIA_BUNDLE");
+        vc.ambrosia_bundle = bundle && *bundle ? bundle : NULL;
+        unsetenv("HV_RESUME_FILE"); /* a saved Mac is a VZ-layout machine */
+        fprintf(stderr, "hengevm: boot firmware: Ambrosia (experimental): no desktop until a graphics driver comes; "
+                        "the boot goes to this log\n");
     }
     char err[256];
     if (hv_vm_create(&vc, err, sizeof err) != 0) {

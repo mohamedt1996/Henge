@@ -35,6 +35,7 @@
 #include <os/lock.h>
 #include <stdatomic.h>
 #include "pvg_lite.h"
+#include "vmapple.h"
 #include <mach/mach_time.h>
 
 int hv_pvg_trace_on(void) {
@@ -371,7 +372,7 @@ uint64_t hv_pvg_lite_display_pa(HvPvgLite *p) {
 }
 
 int hv_pvg_lite_ram(HvPvgLite *p, uint64_t *pa, uint64_t *size) {
-    HvRam *r = hv_ram_lookup(p->m, 0x70000000ull); /* VMAPPLE_MEM */
+    HvRam *r = hv_ram_lookup(p->m, VMAPPLE_MEM);
     if (!r) return -1;
     *pa = r->pa, *size = r->size;
     return 0;

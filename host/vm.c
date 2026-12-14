@@ -382,6 +382,23 @@ uint64_t hv_vm_gpu_frames(void) {
     return pvg ? hv_pvg_lite_gpu_frames(pvg) : 0;
 }
 
+/* Ambrosia's configuration bundle: a cpio (newc) archive it looks for 512 MiB into RAM. */
+static int load_ambrosia_bundle(const char *path, char *err, size_t errlen) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return fail(err, errlen, "Cannot open Ambrosia's configuration bundle.");
+    uint64_t room = board.ram_size - VMAPPLE_AMBROSIA_BUNDLE_OFF;
+    if (room > VMAPPLE_AMBROSIA_BUNDLE_MAX) room = VMAPPLE_AMBROSIA_BUNDLE_MAX;
+    uint8_t *at = board.ram + VMAPPLE_AMBROSIA_BUNDLE_OFF;
+    size_t n = fread(at, 1, room, f);
+    int more = fgetc(f) != EOF;
+    fclose(f);
+    if (more) return fail(err, errlen, "Ambrosia's configuration bundle is larger than 512 MB.");
+    if (n < 6 || memcmp(at, "070701", 6)) return fail(err, errlen, "Ambrosia's configuration bundle is not a cpio (newc) archive.");
+    fprintf(stderr, "hengevm: ambrosia: configuration bundle %s (%zu bytes) at %#llx\n", path, n,
+            (unsigned long long)(VMAPPLE_MEM + VMAPPLE_AMBROSIA_BUNDLE_OFF));
+    return 0;
+}
+
 int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     if (machine_created) return fail(err, errlen, "The previous machine has not been released.");
     if (primary_started) {
@@ -422,11 +439,24 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
         cfg.run_installer1 = a, cfg.run_installer2 = b2;
     }
     static const uint8_t mac[6] = {0x02, 0x48, 0x56, 0x4d, 0x00, 0x01};
-    if (hv_vmapple_create(&board, &m, cpus, (c->ram_mb ? c->ram_mb : 2048) << 20, &disk, &aux, &cfg, mac) != 0)
+    if (c->ambrosia && c->installer) return fail(err, errlen, "Ambrosia boots an installed macOS only; install with the usual boot ROM.");
+    uint64_t ram_bytes = (c->ram_mb ? c->ram_mb : 2048) << 20;
+    if (c->ambrosia && c->ambrosia_bundle && ram_bytes <= VMAPPLE_AMBROSIA_BUNDLE_OFF)
+        return fail(err, errlen, "Ambrosia's configuration bundle goes 512 MB into the Mac's RAM: give the Mac more RAM.");
+    hv_vmapple_set_ambrosia(c->ambrosia);
+    if (hv_vmapple_create(&board, &m, cpus, ram_bytes, &disk, &aux, &cfg, mac) != 0)
         return fail(err, errlen, "Cannot build the machine (not enough memory for the guest's RAM?).");
-    if (hv_vmapple_load_rom(&board, c->rom) != 0) return fail(err, errlen, "Cannot read the ROM (AVPBooter.vmapple2.bin).");
+    if (hv_vmapple_load_rom(&board, c->rom) != 0)
+        return fail(err, errlen, c->ambrosia ? "Cannot read Ambrosia's firmware image (ambrosia.bin, at most 1 MB)."
+                                             : "Cannot read the ROM (AVPBooter.vmapple2.bin).");
+    if (c->ambrosia) {
+        fprintf(stderr, "hengevm: ambrosia: boot firmware %s, RAM at %#llx, PCIe window %#llx-%#llx\n", c->rom,
+                (unsigned long long)VMAPPLE_MEM, (unsigned long long)VMAPPLE_PCIE_MMIO,
+                (unsigned long long)(VMAPPLE_PCIE_MMIO + VMAPPLE_PCIE_MMIO_AMBROSIA_SIZE));
+        if (c->ambrosia_bundle && load_ambrosia_bundle(c->ambrosia_bundle, err, errlen) != 0) return -1;
+    }
     hv_vmapple_reset_cpu(&board);
-    dt_fixup_on = !c->installer && hv_dt_fixup_start(board.ram, board.ram_size, VMAPPLE_MEM, c->product_name, c->model_id);
+    dt_fixup_on = !c->installer && !c->ambrosia && hv_dt_fixup_start(board.ram, board.ram_size, VMAPPLE_MEM, c->product_name, c->model_id);
     if (dt_fixup_on) hv_dt_fixup_run();
     if (board.net && !c->no_net) {
         if (hv_net_attach(&m, board.net) != 0) fprintf(stderr, "hengevm: user-mode network unavailable\n");

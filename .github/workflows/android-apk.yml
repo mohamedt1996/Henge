@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [android-port]
+    branches: [android-port, ambrosia]
     tags: ['v*-android']
     paths-ignore: ['ci/symbolize/**', '.github/workflows/symbolize.yml']
   workflow_dispatch:
@@ -131,6 +131,21 @@ jobs:
           cp "$so" android/apk/app/src/main/jniLibs/arm64-v8a/libhenge_m2v_probe.so
           echo "newrt probe: $(stat -c %s "$so") bytes"
 
+      # Settings > Boot firmware: Ambrosia (android/ambrosia): the open boot firmware and a configuration bundle
+      # that puts the kernel's log in the engine's log, as APK assets. A failure leaves them out (the setting
+      # then says Ambrosia is not in the build).
+      - name: Cache Ambrosia
+        uses: actions/cache@v4
+        with:
+          path: ~/ambrosia-work
+          key: ambrosia-${{ hashFiles('android/ambrosia/build.sh', 'android/ambrosia/verbose.plist') }}
+
+      - name: "Ambrosia: boot firmware"
+        continue-on-error: true
+        env:
+          AMBROSIA_WORK: /home/runner/ambrosia-work
+        run: android/ambrosia/build.sh
+
       # Graphics: reims: Turnip, Mesa's open Adreno Vulkan driver, as an alternative to the system's
       # (the app's "Vulkan driver" setting). A prebuilt for Android (KGSL) from whitebelyash's CI of
       # upstream Mesa; MIT. The step after it fails the build if the APK would go out without it.
@@ -252,6 +267,21 @@ jobs:
             Henge-android-${{ env.V }}.apk
             hengevm-android-arm64-${{ env.V }}.tar.gz
             SHA256SUMS.txt
+
+      # The Ambrosia branch (Settings > Boot firmware: Ambrosia, experimental): its own pre-release, so that
+      # android-latest stays the main line's.
+      - name: Publish the Ambrosia test build
+        if: env.V == 'latest' && github.ref == 'refs/heads/ambrosia'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-ambrosia
+          target_commitish: ${{ github.sha }}
+          name: Henge for Android (Ambrosia test build)
+          prerelease: true
+          make_latest: false
+          body: |
+            Built from ${{ github.sha }} on the ambrosia branch: Settings > Boot firmware: Ambrosia. Experimental.
+          files: Henge-android.apk
 
       - name: Publish as the latest build
         if: env.V == 'latest' && github.ref == 'refs/heads/android-port'

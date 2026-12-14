@@ -237,6 +237,11 @@ public class VmService extends Service {
     private void run(String mode, int ram, int cpus, String release, boolean deleteImage, String gpuAsked) {
         String gpu = gpuAsked;
         boolean install = "install".equals(mode);
+        // 0.3.131, Settings > Boot firmware: Ambrosia. Apple's display is gone then (Ambrosia takes it out of the device
+        // tree), so no GPU device either; reims comes back in Ambrosia's own way (a PCI device and kexts) later.
+        final boolean ambrosia = !install && ambrosiaChosen(this);
+        ambrosiaRun = ambrosia;
+        if (ambrosia) gpu = "on";
         state = install ? "installing" : "running";
         File files = getFilesDir(), mac = macDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
         gatherImages(this);
@@ -494,7 +499,18 @@ public class VmService extends Service {
                 pb.environment().put("HV_SHARE_DIR", shareDir(this).getPath());
                 pb.environment().put("HV_SHARE_SOCKET", new File(files, "share.sock").getPath());
             }
-            if (!install && !gunyah() && instantResume(this)) {
+            if (ambrosia) {
+                // A Mac saved for instant resume holds RAM that goes with its disk as it was; once this boot has used the
+                // disk the saved Mac no longer fits it, so it is dropped (a normal start drops a file it does not resume too).
+                if (resumeFile(this).delete()) appendLog(log, "henge app: Boot firmware: Ambrosia: the Mac saved for instant resume is dropped");
+                File[] fw = ambrosiaFiles(this, log);
+                if (fw != null) {
+                    pb.environment().put("HV_AMBROSIA", fw[0].getPath());
+                    if (fw[1] != null) pb.environment().put("HV_AMBROSIA_BUNDLE", fw[1].getPath());
+                    appendLog(log, "henge app: Boot firmware: Ambrosia (" + fw[0].getPath() + (fw[1] != null ? ", bundle " + fw[1].getName() : "") + ")");
+                }
+            }
+            if (!install && !gunyah() && !ambrosia && instantResume(this)) {
                 pb.environment().put("HV_RESUME_FILE", resumeFile(this).getPath());
                 pb.environment().put("HV_RESUME_IDENT", "henge-android " + build);
             }
@@ -1380,6 +1396,42 @@ public class VmService extends Service {
     static String sq(String s) { return "'" + s.replace("'", "'\\''") + "'"; }
 
     /** Settings > Instant resume (off unless asked). */
+    /** The last run booted through Ambrosia (Settings > Boot firmware). */
+    static volatile boolean ambrosiaRun;
+
+    /** Ambrosia's image (and its verbose-boot configuration bundle) as the build put them: assets/ambrosia/. */
+    static boolean ambrosiaBundled(Context c) {
+        try (java.io.InputStream in = c.getAssets().open("ambrosia/ambrosia.bin")) { return true; }
+        catch (java.io.IOException e) { return false; }
+    }
+
+    /** Settings > Boot firmware: Ambrosia, and it can be used: in this build, on the JIT engine. */
+    static boolean ambrosiaChosen(Context c) {
+        return "ambrosia".equals(c.getSharedPreferences("henge", MODE_PRIVATE).getString("bootFirmware", "apple"))
+                && !gunyah() && ambrosiaBundled(c);
+    }
+
+    /** Copies Ambrosia's files out of the APK into files/ambrosia (the engine reads them by path): {image, bundle or null}. */
+    private static File[] ambrosiaFiles(Context c, File log) {
+        File dir = new File(c.getFilesDir(), "ambrosia");
+        dir.mkdirs();
+        File[] out = new File[2];
+        String[] names = {"ambrosia.bin", "verbose.cpio"};
+        for (int i = 0; i < 2; i++) {
+            File f = new File(dir, names[i]);
+            try (java.io.InputStream in = c.getAssets().open("ambrosia/" + names[i]);
+                 java.io.OutputStream o = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[1 << 16];
+                for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+                out[i] = f;
+            } catch (java.io.IOException e) {
+                f.delete();
+                if (i == 0) { appendLog(log, "henge app: Boot firmware: Ambrosia is not in this build (" + e + "): the usual boot ROM"); return null; }
+            }
+        }
+        return out;
+    }
+
     static boolean instantResume(Context c) {
         return "on".equals(c.getSharedPreferences("henge", MODE_PRIVATE).getString("instantResume", "off"));
     }
@@ -1395,7 +1447,7 @@ public class VmService extends Service {
     public static void stop(Context c) {
         try {
             int pid = Integer.parseInt(new String(Files.readAllBytes(new File(c.getFilesDir(), "engine.pid").toPath())).trim());
-            boolean save = !gunyah() && instantResume(c) && "running".equals(state);
+            boolean save = !gunyah() && instantResume(c) && !ambrosiaRun && "running".equals(state);
             boolean ask = !save && "running".equals(state) && shutdownAsked == 0 && knowsShutDown(c);
             signal(c, pid, save ? 10 : ask ? 12 : 15);
             if (ask) askedShutDown(c, pid, "Shut Down: macOS asked to shut down (its power button); Force Stop ends it at once");

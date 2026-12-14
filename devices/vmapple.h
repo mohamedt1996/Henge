@@ -39,7 +39,21 @@
 #define VMAPPLE_SEALED     0x30270000ull /* macOS 27: avp-sealed-registers */
 #define VMAPPLE_PCIE_ECAM  0x40000000ull
 #define VMAPPLE_PCIE_MMIO  0x50000000ull
-#define VMAPPLE_MEM        0x70000000ull
+/* Guest RAM. Virtualization.framework's machine has it at 0x70000000, where AVPBooter and iBoot expect it. Ambrosia
+   (github.com/steelbrain/ambrosia), the open boot firmware run in AVPBooter's place, boots only a machine with RAM at
+   4 GiB and the PCIe window running from 0x50000000 up to it, so that the kernel finds a free gigabyte below 4 GiB for
+   a large BAR. hv_vmapple_set_ambrosia(1) before hv_vmapple_create picks that layout. */
+#define VMAPPLE_MEM_VZ       0x70000000ull
+#define VMAPPLE_MEM_AMBROSIA 0x100000000ull
+#define VMAPPLE_PCIE_MMIO_VZ_SIZE       0x1fff0000ull
+#define VMAPPLE_PCIE_MMIO_AMBROSIA_SIZE 0xb0000000ull
+/* Ambrosia's optional configuration bundle (a cpio archive): 512 MiB into RAM, at most 512 MiB. */
+#define VMAPPLE_AMBROSIA_BUNDLE_OFF  0x20000000ull
+#define VMAPPLE_AMBROSIA_BUNDLE_MAX  0x20000000ull
+extern uint64_t hv_vmapple_mem;
+#define VMAPPLE_MEM hv_vmapple_mem
+void hv_vmapple_set_ambrosia(int on);
+int hv_vmapple_ambrosia(void);
 
 /* SPI numbers; the INTID is 32 more. */
 #define VMAPPLE_IRQ_UART 1

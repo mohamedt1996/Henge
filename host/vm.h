@@ -29,6 +29,11 @@ typedef struct HvVmConfig {
     /* JIT memory the host already has (iOS: granted by a debugger), or NULL to map it here. */
     void *jit_rx, *jit_rw;
     size_t jit_bytes;         /* 0: 768 MB */
+    /* Experimental: rom is Ambrosia (github.com/steelbrain/ambrosia), the open boot firmware, not AVPBooter. RAM moves
+       to 4 GiB, as Ambrosia needs, and nothing changes the device tree while the guest boots (Ambrosia builds it).
+       ambrosia_bundle: its configuration bundle (a cpio archive with config.plist), or NULL. Not with installer. */
+    int ambrosia;
+    const char *ambrosia_bundle;
 } HvVmConfig;
 
 /* Returns 0, or -1 with a reason in err. */
