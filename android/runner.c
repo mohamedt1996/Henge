@@ -974,7 +974,7 @@ int main(int argc, char **argv) {
         const char *bundle = getenv("HV_AMBROSIA_BUNDLE");
         vc.ambrosia_bundle = bundle && *bundle ? bundle : NULL;
         unsetenv("HV_RESUME_FILE"); /* a saved Mac is a VZ-layout machine */
-        fprintf(stderr, "hengevm: boot firmware: Ambrosia (experimental): no desktop until a graphics driver comes; "
+        fprintf(stderr, "hengevm: boot firmware: Ambrosia (experimental), with Apple's paravirtual display kept (gfx at 0x30200000); "
                         "the boot goes to this log\n");
     }
     char err[256];

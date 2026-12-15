@@ -879,14 +879,13 @@ public class MainActivity extends Activity {
                 ? "Ambrosia is not in this build of the app."
                 : amb && "gunyah".equals(engineMode())
                 ? "Experimental, on Gunyah: Henge's CPUs run Ambrosia, and Gunyah's take the Mac over at its jump into the "
-                    + "kernel (\"gunyah hand-over\" lines in the log). The Mac's memory moves to 4 GB and Apple's display goes "
-                    + "away, so the screen stays without a desktop for now. Instant resume is off with it."
+                    + "kernel (\"gunyah hand-over\" lines in the log). The Mac's memory moves to 4 GB; Apple's display stays, drawn by "
+                    + "the Graphics setting as on Apple's boot. Instant resume is off with it."
                 : amb
                 ? "Experimental. The installed macOS starts through Ambrosia, an open boot firmware, instead of Apple's boot ROM "
-                    + "and iBoot: the first step of the new GPU runtime. The Mac's memory moves to 4 GB and Apple's display goes "
-                    + "away, so the screen stays without a desktop for now; the boot shows in the log (\"ambrosia:\" lines, then "
-                    + "the kernel's). Instant resume is off with it, and a saved Mac is not resumed. Graphics "
-                    + "is off. Installing still uses Apple's."
+                    + "and iBoot: the first step of the new GPU runtime. The Mac's memory moves to 4 GB; Apple's display stays, drawn "
+                    + "by the Graphics setting as on Apple's boot; the boot shows in the log (\"ambrosia:\" lines, then "
+                    + "the kernel's). Instant resume is off with it, and a saved Mac is not resumed. Installing still uses Apple's."
                 : "Apple: the boot ROM and iBoot, as always. Ambrosia is the experiment for the new GPU runtime.", 13, DIM, false);
         fwnote.setPadding(dp(17), 0, dp(17), dp(12));
         c.addView(fwnote);

@@ -20,6 +20,12 @@ if [ "$(git -C "$work/src" rev-parse -q --verify HEAD 2>/dev/null || true)" != "
     git -C "$work/src" checkout -q --force FETCH_HEAD
 fi
 cd "$work/src"
+# Henge keeps Apple's paravirtual display (the arm-io nodes gfx and iosurface-mapper), which Ambrosia takes out of the
+# device tree: macOS then drives it with Apple's own driver, as on Apple's boot, through Henge's GPU device at
+# 0x30200000 (below 1 GB, so Gunyah hands its accesses to Henge too), its work in the Mac's own RAM.
+git checkout -q -- crates/ambrosia/src/tree.rs
+sed -i 's/for name in \["gfx", "iosurface-mapper", other_clock\] {/for name in [other_clock] {/' crates/ambrosia/src/tree.rs
+grep -q 'for name in \[other_clock\] {' crates/ambrosia/src/tree.rs || { echo "ambrosia: tree.rs changed: Apple's display not kept" >&2; exit 1; }
 make image
 cargo build -q --release -p ambrosia-bundle
 cp "$here/verbose.plist" "$work/config.plist"

@@ -237,11 +237,10 @@ public class VmService extends Service {
     private void run(String mode, int ram, int cpus, String release, boolean deleteImage, String gpuAsked) {
         String gpu = gpuAsked;
         boolean install = "install".equals(mode);
-        // 0.3.131, Settings > Boot firmware: Ambrosia. Apple's display is gone then (Ambrosia takes it out of the device
-        // tree), so no GPU device either; reims comes back in Ambrosia's own way (a PCI device and kexts) later.
+        // 0.3.131, Settings > Boot firmware: Ambrosia. 0.3.137: Henge's Ambrosia keeps Apple's paravirtual display in
+        // the device tree, so the Graphics setting holds as on Apple's boot.
         final boolean ambrosia = !install && ambrosiaChosen(this);
         ambrosiaRun = ambrosia;
-        if (ambrosia) gpu = "on";
         if (!install && !ambrosia && "ambrosia".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("bootFirmware", "apple")))
             appendLog(logFile(this), "henge app: Boot firmware: Ambrosia is set, but " + "it is not in this build" + ": this start uses Apple's boot ROM");
         state = install ? "installing" : "running";

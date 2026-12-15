@@ -569,8 +569,9 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     hv_machine_add_mmio(m, VMAPPLE_PVPANIC, 2, b, pvpanic_read, pvpanic_write, "pvpanic");
     /* HV_NO_GPU (experiment): no paravirtual GPU. Its registers read as zero and ignore writes, so
        macOS's driver finds no device instead of faulting, and macOS may fall back to the plain framebuffer. */
-    /* Ambrosia takes the gfx and iosurface-mapper nodes out of the device tree: nothing drives these registers. */
-    if (getenv("HV_NO_GPU") || ambrosia) {
+    /* 0.3.137: Henge's Ambrosia keeps the gfx and iosurface-mapper nodes (android/ambrosia/build.sh), so the GPU
+       device is the same as on Apple's boot. */
+    if (getenv("HV_NO_GPU")) {
         hv_machine_add_mmio(m, VMAPPLE_GFX, 0x10000, NULL, NULL, NULL, "gfx-absent");
         hv_machine_add_mmio(m, VMAPPLE_IOSFC, 0x10000, NULL, NULL, NULL, "iosurface-absent");
     } else {
