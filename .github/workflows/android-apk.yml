@@ -131,6 +131,24 @@ jobs:
           cp "$so" android/apk/app/src/main/jniLibs/arm64-v8a/libhenge_m2v_probe.so
           echo "newrt probe: $(stat -c %s "$so") bytes"
 
+      # Graphics: rgfx (android/gpu/rgfx): today's reims-vgpu, its own PCI GPU (rvg_graphics_device_*), as
+      # libhenge_rgfx.so beside libhengegpu.so. Experimental: a failure leaves it out.
+      - name: Cache today's reims-vgpu build
+        uses: actions/cache@v4
+        with:
+          path: ~/rgfx-work/target
+          key: rgfx-${{ hashFiles('android/gpu/rgfx/build.sh', 'android/gpu/rgfx/port.py', 'android/gpu/rgfx/window_android.rs') }}
+
+      - name: "Today's reims-vgpu for the tablet (Graphics: rgfx)"
+        continue-on-error: true
+        env:
+          RGFX_WORK: /home/runner/rgfx-work
+          CARGO_TARGET_DIR: /home/runner/rgfx-work/target
+        run: |
+          set -eu
+          android/gpu/rgfx/build.sh
+          cp android/gpu/rgfx/out/libhenge_rgfx.so android/apk/app/src/main/jniLibs/arm64-v8a/libhenge_rgfx.so
+
       # Settings > Boot firmware: Ambrosia (android/ambrosia): the open boot firmware and a configuration bundle
       # that puts the kernel's log in the engine's log, as APK assets. A failure leaves them out (the setting
       # then says Ambrosia is not in the build).
