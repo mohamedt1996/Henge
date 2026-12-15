@@ -368,7 +368,7 @@ static uint8_t *map_on_2mb(int fd, uint64_t size) {
 /* HV_RAM_RESERVE (the Gunyah engine, which runs as root): the Mac's RAM from henge-reserve (android/tools/
    henge_reserve.c), which took it in 2 MB pages at boot and keeps it pinned. Its memfd over the abstract socket
    @henge-gunyah-ram; -1 when it does not run or holds less than the Mac needs. */
-static int reserve_get(uint64_t need, uint64_t *huge_mb) {
+static int reserve_get(uint64_t need, uint64_t *huge_mb, uint64_t *have) {
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     static const char name[] = "henge-gunyah-ram";
@@ -396,6 +396,7 @@ static int reserve_get(uint64_t need, uint64_t *huge_mb) {
         return -1;
     }
     *huge_mb = huge;
+    *have = size;
     return fd;
 }
 #endif
@@ -428,8 +429,23 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
        per-app memory ledger to dodge, which is what the file is for on iOS.) No prefault: memory is taken as
        the guest touches it. */
     if (b->ram == MAP_FAILED && getenv("HV_RAM_RESERVE")) {
-        uint64_t huge = 0;
-        int fd = reserve_get(ram_size, &huge);
+        uint64_t huge = 0, have = 0;
+        int fd = reserve_get(ram_size, &huge, &have);
+        /* 0.3.136, Ambrosia: Gunyah's GPU memory test takes 256 MB (HV_GUNYAH_GPU_TEST_MB) of the reserve past the
+           Mac's RAM. A reserve no bigger than the RAM (as taken at boot before 0.3.135) gives the Mac 256 MB less for
+           this run, so no new reserve is needed. Only above 2304 MB: Ambrosia puts its ramdisk at +2 GiB. */
+        const char *te = getenv("HV_GUNYAH_GPU_TEST_MB");
+        uint64_t test = ambrosia ? (te && *te ? strtoull(te, NULL, 10) : 256) << 20 : 0, two = 2ull << 20;
+        if (fd >= 0 && test && have < ram_size + test && have >= test + (2304ull << 20)) {
+            uint64_t less = (have - test) & ~(two - 1);
+            if (less < ram_size) {
+                fprintf(stderr, "hengevm: the reserved memory (%llu MB) has no room past the Mac's RAM for the GPU memory test: "
+                                "the Mac gets %llu MB this run, not %llu\n", (unsigned long long)(have >> 20),
+                        (unsigned long long)(less >> 20), (unsigned long long)(ram_size >> 20));
+                ram_size = less;
+                b->ram_size = ram_size;
+            }
+        }
         if (fd >= 0) b->ram = map_on_2mb(fd, ram_size);
         if (b->ram != MAP_FAILED) {
             /* 0.3.104: henge-reserve's pages hold the last run's RAM (its kernels, its panics): a Mac starts with
