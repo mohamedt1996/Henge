@@ -242,6 +242,9 @@ public class VmService extends Service {
         final boolean ambrosia = !install && ambrosiaChosen(this);
         ambrosiaRun = ambrosia;
         if (ambrosia) gpu = "on";
+        if (!install && !ambrosia && "ambrosia".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("bootFirmware", "apple")))
+            appendLog(logFile(this), "henge app: Boot firmware: Ambrosia is set, but " + (gunyah() ? "it needs CPU engine: JIT"
+                    : "it is not in this build") + ": this start uses Apple's boot ROM");
         state = install ? "installing" : "running";
         File files = getFilesDir(), mac = macDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
         gatherImages(this);

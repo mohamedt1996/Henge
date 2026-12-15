@@ -877,6 +877,8 @@ public class MainActivity extends Activity {
                 i -> { prefs.edit().putString("bootFirmware", i == 1 ? "ambrosia" : "apple").apply(); render(true); }));
         TextView fwnote = text(!VmService.ambrosiaBundled(this)
                 ? "Ambrosia is not in this build of the app."
+                : amb && "gunyah".equals(engineMode())
+                ? "Ambrosia needs CPU engine: JIT. With Gunyah the Mac starts with Apple's boot ROM, as always."
                 : amb
                 ? "Experimental. The installed macOS starts through Ambrosia, an open boot firmware, instead of Apple's boot ROM "
                     + "and iBoot: the first step of the new GPU runtime. The Mac's memory moves to 4 GB and Apple's display goes "
