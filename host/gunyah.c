@@ -2304,13 +2304,19 @@ static int fail(const char *what) {
    HV_GUNYAH_GPU_TEST_PA, 0x80000000 by default: below the VM's region, where the resource manager may keep its own)
    is shared as optional pieces: the shim leaves out what is refused, and writes each accepted piece's address at its
    start, which Henge reads back here. Nothing in the kernel's tree points at it. */
+/* 0.3.138, Graphics: rgfx (HV_GPU_RGFX=1): not a test: the area is today's runtime's GPU region itself, BAR 2 at
+   0x80000000 (android/pvg_reims.c), 1 GiB of the reserved memory past the Mac's RAM, which the app's library and the
+   engine already use. It is shared as it is (Ambrosia's console and the device's state are in it: nothing is
+   cleared), and the 8 bytes the shim writes at each piece's start are put back after the report. */
+#define RGFX_PIECES_MAX 8
 static uint8_t *gpu_test;
-static uint64_t gpu_test_pa, gpu_test_size;
-static int gpu_test_first;
+static uint64_t gpu_test_pa, gpu_test_size, gpu_test_saved[RGFX_PIECES_MAX];
+static int gpu_test_first, gpu_test_rgfx;
 static int gpu_area_test(int gs, int pieces) {
-    const char *e = getenv("HV_GUNYAH_GPU_TEST_MB"), *pe = getenv("HV_GUNYAH_GPU_TEST_PA");
-    uint64_t mb = e && *e ? strtoull(e, NULL, 10) : hv_vmapple_ambrosia() ? 256 : 0, two = 2ull << 20;
-    uint64_t pa = pe && *pe ? strtoull(pe, NULL, 16) & ~(two - 1) : 0x80000000ull, size = (mb << 20) & ~(two - 1);
+    const char *e = getenv("HV_GUNYAH_GPU_TEST_MB"), *pe = getenv("HV_GUNYAH_GPU_TEST_PA"), *rg = getenv("HV_GPU_RGFX");
+    int rgfx = rg && *rg == '1' && getenv("HV_GPU_REIMS") && hv_vmapple_ambrosia();
+    uint64_t mb = rgfx ? 1024 : e && *e ? strtoull(e, NULL, 10) : hv_vmapple_ambrosia() ? 256 : 0, two = 2ull << 20;
+    uint64_t pa = rgfx ? 0x80000000ull : pe && *pe ? strtoull(pe, NULL, 16) & ~(two - 1) : 0x80000000ull, size = (mb << 20) & ~(two - 1);
     if (!size) return pieces;
     if (pa < 0x40000000ull || (pa < BOOT_PA + BOOT_SIZE && pa + size > BOOT_PA) ||
         (pa < VMAPPLE_MEM + B->ram_size && pa + size > VMAPPLE_MEM) || pa + size > BOOT_PA + 0xffffffffull) {
@@ -2325,7 +2331,12 @@ static int gpu_area_test(int gs, int pieces) {
     int fd = -1, from_reserve = 0;
     if (B->ram_reserved && B->ram_fd >= 0 && fstat(B->ram_fd, &st) == 0) have = (uint64_t)st.st_size;
     if (have >= off + size) fd = dup(B->ram_fd), from_reserve = fd >= 0;
-    else {
+    else if (rgfx) {
+        fprintf(stderr, "gunyah: today's runtime's GPU: the reserved memory is %llu MB, the Mac's RAM %llu: its 1024 MB region "
+                        "is not there (Settings > Gunyah memory: the RAM plus 1024 MB), so the Mac never sees it\n",
+                (unsigned long long)(have >> 20), (unsigned long long)(B->ram_size >> 20));
+        return pieces;
+    } else {
         if (B->ram_reserved)
             fprintf(stderr, "gunyah: GPU memory test: the reserved memory is %llu MB, the Mac's RAM %llu: %llu MB more is "
                             "needed for the test there (Settings > Gunyah memory, or a lower RAM setting); trying other memory\n",
@@ -2350,14 +2361,19 @@ static int gpu_area_test(int gs, int pieces) {
     if (fd >= 0) close(fd);
     if (!a) { fprintf(stderr, "gunyah: GPU memory test: no memory for it (%s): no test\n", strerror(errno)); return pieces; }
     madvise(a, size, MADV_HUGEPAGE);
-    memset(a, 0, size);
+    if (!rgfx) memset(a, 0, size);
     for (int pass = 0; pass < (from_reserve ? 1 : 3); pass++) {
         if (pass) put_file("/proc/sys/vm/compact_memory", "1");
         for (uint64_t o = 0; o < size; o += two) madvise(a + o, two, 25 /* MADV_COLLAPSE */);
     }
     mlock(a, size);
-    fprintf(stderr, "gunyah: GPU memory test: %llu MB from %s\n", (unsigned long long)mb,
-            from_reserve ? "the reserved memory past the Mac's RAM" : "a new memory file");
+    if (rgfx) fprintf(stderr, "gunyah: today's runtime's GPU: its region, %llu MB at %#llx, shared as it is\n",
+                      (unsigned long long)mb, (unsigned long long)pa);
+    else fprintf(stderr, "gunyah: GPU memory test: %llu MB from %s\n", (unsigned long long)mb,
+                 from_reserve ? "the reserved memory past the Mac's RAM" : "a new memory file");
+    gpu_test_rgfx = rgfx;
+    for (uint64_t o = 0, k = 0; rgfx && o < size && k < RGFX_PIECES_MAX; o += SHARE_CHUNK, k++)
+        memcpy(&gpu_test_saved[k], a + o, 8);
     dc_range(a, size, 1); /* the zeros in memory, no line left here to hide the VM's stores (its MMU is off) */
     uint64_t nch = size >> 21, h = 0;
     uint8_t *kind = calloc(nch, 1);
@@ -2370,6 +2386,10 @@ static int gpu_area_test(int gs, int pieces) {
         /* 4 KB pages: 64 MB of them shared reset the tablet (0.3.75), so none are. */
         fprintf(stderr, "gunyah: GPU memory test: %llu of %llu MB in 2 MB pages: not shared (only 2 MB pages are)\n",
                 (unsigned long long)(h * 2), (unsigned long long)mb);
+        return pieces;
+    }
+    if (rgfx && size / SHARE_CHUNK > RGFX_PIECES_MAX) {
+        fprintf(stderr, "gunyah: today's runtime's GPU: its region is more than %d pieces: not shared\n", RGFX_PIECES_MAX);
         return pieces;
     }
     gpu_test = a, gpu_test_pa = pa, gpu_test_size = size, gpu_test_first = pieces;
@@ -2400,6 +2420,17 @@ static void gpu_area_report(void) {
         dc_range(gpu_test + o, 64, 1);
         memcpy(&v, gpu_test + o, 8);
         if (v == gpu_test_pa + o) ok++;
+        if (gpu_test_rgfx && n < RGFX_PIECES_MAX) {
+            memcpy(gpu_test + o, &gpu_test_saved[n], 8);
+            dc_range(gpu_test + o, 64, 1);
+        }
+    }
+    if (gpu_test_rgfx) {
+        say("gunyah: today's runtime's GPU: %llu of %llu pieces of its region at %#llx reached the Mac%s\n",
+            (unsigned long long)ok, (unsigned long long)n, (unsigned long long)gpu_test_pa,
+            ok == n ? ": its boot screen is drawn there" : ": what was left out the Mac does not see");
+        gpu_test = NULL;
+        return;
     }
     say("gunyah: GPU memory test: %llu of %llu pieces at %#llx accepted and written by the VM, seen here%s\n",
         (unsigned long long)ok, (unsigned long long)n, (unsigned long long)gpu_test_pa,

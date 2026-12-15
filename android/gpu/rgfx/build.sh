@@ -40,6 +40,7 @@ fetch "$M2V_REPO" "$M2V_REV" "$WORK/metal2vulkan" '/*' '!/crates/metal2vulkan-va
     '!/crates/metal2vulkan-harness/' '!/crates/metal2vulkan-devtools/'
 
 python3 "$HERE/port.py" "$WORK/reims-vgpu" "$WORK/metal2vulkan"
+python3 "$HERE/region_fd.py" "$WORK/reims-vgpu"
 
 cat >> "$WORK/reims-vgpu/Cargo.toml" <<EOT
 

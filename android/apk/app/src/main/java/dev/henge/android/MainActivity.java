@@ -889,6 +889,23 @@ public class MainActivity extends Activity {
                 : "Apple: the boot ROM and iBoot, as always. Ambrosia is the experiment for the new GPU runtime.", 13, DIM, false);
         fwnote.setPadding(dp(17), 0, dp(17), dp(12));
         c.addView(fwnote);
+        if (amb && VmService.ambrosiaBundled(this) && "reims".equals(gpuMode())) {
+            // 0.3.138: today's reims-vgpu as the Mac's GPU, a PCI device of its own (android/gpu/rgfx).
+            c.addView(hairline());
+            final boolean today = "rgfx".equals(prefs.getString("gpuDevice", "apple"));
+            c.addView(choiceRow("GPU device", new String[]{"Apple's", "Today's runtime"}, today ? 1 : 0,
+                    i -> { prefs.edit().putString("gpuDevice", i == 1 ? "rgfx" : "apple").apply(); reserveStatus = null; render(true); }));
+            TextView dvnote = text(!GpuView.rgfxBundled(this)
+                    ? "Today's runtime is not in this build of the app (its CI step failed); Apple's display is used."
+                    : today
+                    ? "Experimental: today's reims-vgpu is a second GPU on the Mac's bus, with 1 GB of its own memory past the "
+                        + "Mac's RAM, and Ambrosia draws its boot screen through it. Apple's display stays for macOS itself until "
+                        + "the new drivers come. On Gunyah, reserve the Mac's RAM plus 1024 MB (Gunyah memory). Lines start with "
+                        + "\"rgfx\" in the log."
+                    : "Apple's paravirtual display, drawn by the Graphics setting, as in 0.3.137.", 13, DIM, false);
+            dvnote.setPadding(dp(17), 0, dp(17), dp(12));
+            c.addView(dvnote);
+        }
         c.addView(hairline());
         if ("gunyah".equals(engineMode())) { // 0.3.113; 0.3.116: Exact by default; 0.3.119: 24 MHz (host/gunyah.c)
             final String clock = prefs.getString("gunyahClock116", "exact");
@@ -1214,10 +1231,12 @@ public class MainActivity extends Activity {
         c.addView(text("Gunyah memory", 16, TEXT, true));
         c.addView(gap(6));
         // 0.3.135: with Ambrosia, 256 MB more past the Mac's RAM, for the GPU memory test (in 2 MB pieces too).
-        int extra = VmService.ambrosiaChosen(this) ? 256 : 0, mb = Math.min(ramMb(), 3072) + extra;
+        // 0.3.138: Settings > GPU device: Today's runtime: 1024 MB, the new GPU's own memory (android/pvg_reims.c).
+        boolean rgfxMem = VmService.rgfxChosen(this);
+        int extra = rgfxMem ? 1024 : VmService.ambrosiaChosen(this) ? 256 : 0, mb = Math.min(ramMb(), 3072) + extra;
         String bin = getApplicationInfo().nativeLibraryDir + "/libghreserve.so";
         c.addView(text("Gunyah takes the Mac's RAM only in 2 MB pieces, and Android's memory gets cut up as it runs. "
-                + "Reserving holds " + mb + " MB (the RAM setting, at most 3072" + (extra > 0 ? ", plus " + extra + " MB for Ambrosia's GPU memory test" : "")
+                + "Reserving holds " + mb + " MB (the RAM setting, at most 3072" + (rgfxMem ? ", plus 1024 MB for today's runtime's GPU memory" : extra > 0 ? ", plus " + extra + " MB for Ambrosia's GPU memory test" : "")
                 + ") for the Mac, pinned: Android cannot use it "
                 + "until you release it. Reserve at boot takes it right after the tablet starts, when it is whole "
                 + "(needs the henge-gunyah Magisk module, version 2).", 13, DIM, false));

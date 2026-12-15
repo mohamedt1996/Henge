@@ -137,7 +137,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/rgfx-work/target
-          key: rgfx-${{ hashFiles('android/gpu/rgfx/build.sh', 'android/gpu/rgfx/port.py', 'android/gpu/rgfx/window_android.rs') }}
+          key: rgfx-${{ hashFiles('android/gpu/rgfx/build.sh', 'android/gpu/rgfx/port.py', 'android/gpu/rgfx/window_android.rs', 'android/gpu/rgfx/region_fd.py') }}
 
       - name: "Today's reims-vgpu for the tablet (Graphics: rgfx)"
         continue-on-error: true
@@ -156,7 +156,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/ambrosia-work
-          key: ambrosia-${{ hashFiles('android/ambrosia/build.sh', 'android/ambrosia/verbose.plist') }}
+          key: ambrosia-${{ hashFiles('android/ambrosia/build.sh', 'android/ambrosia/verbose.plist') }}-2
 
       - name: "Ambrosia: boot firmware"
         continue-on-error: true

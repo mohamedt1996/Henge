@@ -20,6 +20,12 @@ __attribute__((weak)) int hv_pvg_applegfx_create(HvMachine *m, HvGic *gic, uint6
     return 0;
 }
 
+/* Graphics: rgfx: today's reims-vgpu's PCI GPU, in the app (android/pvg_reims.c); 1 if it is on the bus. */
+__attribute__((weak)) int hv_rgfx_external_create(HvMachine *m, HvGic *gic, HvPcie *pcie) {
+    (void)m, (void)gic, (void)pcie;
+    return 0;
+}
+
 #include <errno.h>
 #ifdef __linux__
 #include "plat_linux.h"
@@ -434,12 +440,16 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
         /* 0.3.136, Ambrosia: Gunyah's GPU memory test takes 256 MB (HV_GUNYAH_GPU_TEST_MB) of the reserve past the
            Mac's RAM. A reserve no bigger than the RAM (as taken at boot before 0.3.135) gives the Mac 256 MB less for
            this run, so no new reserve is needed. Only above 2304 MB: Ambrosia puts its ramdisk at +2 GiB. */
-        const char *te = getenv("HV_GUNYAH_GPU_TEST_MB");
-        uint64_t test = ambrosia ? (te && *te ? strtoull(te, NULL, 10) : 256) << 20 : 0, two = 2ull << 20;
+        /* Graphics: rgfx (HV_GPU_RGFX=1): the room is today's runtime's GPU region, 1024 MB (android/pvg_reims.c). */
+        const char *te = getenv("HV_GUNYAH_GPU_TEST_MB"), *rg = getenv("HV_GPU_RGFX");
+        int rgfx = rg && *rg == '1';
+        uint64_t test = rgfx ? 1024ull << 20 : ambrosia ? (te && *te ? strtoull(te, NULL, 10) : 256) << 20 : 0, two = 2ull << 20;
         if (fd >= 0 && test && have < ram_size + test && have >= test + (2304ull << 20)) {
             uint64_t less = (have - test) & ~(two - 1);
             if (less < ram_size) {
-                fprintf(stderr, "hengevm: the reserved memory (%llu MB) has no room past the Mac's RAM for the GPU memory test: "
+                fprintf(stderr, rgfx ? "hengevm: the reserved memory (%llu MB) has no room past the Mac's RAM for the GPU's 1024 MB: "
+                                       "the Mac gets %llu MB this run, not %llu\n"
+                                     : "hengevm: the reserved memory (%llu MB) has no room past the Mac's RAM for the GPU memory test: "
                                 "the Mac gets %llu MB this run, not %llu\n", (unsigned long long)(have >> 20),
                         (unsigned long long)(less >> 20), (unsigned long long)(ram_size >> 20));
                 ram_size = less;
@@ -598,6 +608,8 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     if (order && !strcmp(order, "swap")) b->mouse = hv_virtio_input_create(m, b->pcie, HV_VINPUT_MOUSE);
     b->keyboard = hv_virtio_input_create(m, b->pcie, HV_VINPUT_KEYBOARD);
     if (!order) b->mouse = hv_virtio_input_create(m, b->pcie, HV_VINPUT_MOUSE);
+    /* Graphics: rgfx: today's runtime's GPU, a PCI device of its own beside Apple's (pvg_lite then). */
+    if (!getenv("HV_NO_GPU")) hv_rgfx_external_create(m, b->gic, b->pcie);
     if (!getenv("HV_NO_SOUND")) b->snd = hv_virtio_snd_create(m, b->pcie);
     if ((aux && !b->aux_blk) || (root && !b->root_blk)) return -1;
     if (getenv("HV_BALLOON") && b->ram_reserved) fprintf(stderr, "hengevm: Give memory back is off: the Mac's RAM is the memory reserved for Gunyah\n");

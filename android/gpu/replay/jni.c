@@ -4,6 +4,7 @@
 #include <jni.h>
 
 #include "replay.h"
+#include "../rgfx/rgfx_host.h"
 #ifdef HENGE_REIMS
 #include "../reims/reims_host.h"
 #endif
@@ -19,6 +20,7 @@ JNIEXPORT jlong JNICALL Java_dev_henge_android_GpuView_nativeStart(JNIEnv *env, 
 #ifdef HENGE_REIMS
     if (r && reims_host_running()) reims_host_set_sink(r); /* Graphics: reims: this screen shows its frames */
 #endif
+    if (r && rgfx_host_running()) rgfx_host_set_sink(r); /* Graphics: rgfx */
     return (jlong)(intptr_t)r;
 }
 
@@ -34,6 +36,7 @@ JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeStop(JNIEnv *env, jc
 #ifdef HENGE_REIMS
     reims_host_set_sink(NULL);
 #endif
+    rgfx_host_set_sink(NULL);
     replay_stop((Replay *)(intptr_t)handle);
 }
 
@@ -58,6 +61,21 @@ JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeReimsStop(JNIEnv *en
 #endif
 }
 
+/* Graphics: rgfx: today's reims-vgpu's PCI GPU for the VM the service runs (android/gpu/rgfx/host.c); false where
+   this build has no libhenge_rgfx.so (the host then logs it and the engine boots with its own GPU). */
+JNIEXPORT jboolean JNICALL Java_dev_henge_android_GpuView_nativeRgfxStart(JNIEnv *env, jclass cls, jstring path, jstring log, jstring home) {
+    (void)cls;
+    const char *p = str(env, path), *l = str(env, log), *h = str(env, home);
+    int ok = p && rgfx_host_start(p, l, h) == 0;
+    unstr(env, path, p), unstr(env, log, l), unstr(env, home, h);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeRgfxStop(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    rgfx_host_stop();
+}
+
 /* Settings > Mouse: Android's pointer (reims_host_native_pointer). */
 JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeReimsNativePointer(JNIEnv *env, jclass cls, jboolean on) {
     (void)env, (void)cls;
@@ -75,6 +93,7 @@ JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeReimsMode(JNIEnv *en
 #ifdef HENGE_REIMS
     reims_host_mode(m);
 #endif
+    if (rgfx_host_running()) rgfx_host_mode(m);
     if (wh && (*env)->GetArrayLength(env, wh) >= 2) (*env)->SetIntArrayRegion(env, wh, 0, 2, m);
 }
 

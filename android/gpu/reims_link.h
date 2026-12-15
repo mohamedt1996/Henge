@@ -21,13 +21,18 @@
 #include <stdint.h>
 
 #define HV_REIMS_MAGIC 0x534d5248u /* "HRMS" */
-#define HV_REIMS_VERSION 2 /* 2: cursor_x/y/seq */
+#define HV_REIMS_VERSION 3 /* 2: cursor_x/y/seq; 3: kind, the region */
 #define HV_REIMS_SLOTS 32
 #define HV_REIMS_STALE_NS 3000000000ull
 #define HV_REIMS_FILE_BYTES 16384u
 
 enum { HV_REIMS_IDLE = 0, HV_REIMS_REQUEST = 1, HV_REIMS_REPLY = 2 };
-enum { HV_REIMS_GFX = 0, HV_REIMS_IOSFC = 1 };
+/* HV_REIMS_KIND_RGFX: today's reims-vgpu, its own PCI GPU (reims-graphics, 1234:5247): HV_REIMS_GFX is then its
+   BAR 0 registers (below the MSI-X table, which the engine keeps), HV_REIMS_DOORBELLS its BAR 4, HV_REIMS_IRQ_GFX its
+   one MSI-X vector, and BAR 2, the region, is [region_off, region_off + region_size) of the RAM's file, at region_pa
+   in the guest, memory both sides map (android/gpu/rgfx). */
+enum { HV_REIMS_GFX = 0, HV_REIMS_IOSFC = 1, HV_REIMS_DOORBELLS = 2 };
+enum { HV_REIMS_KIND_PVG = 0, HV_REIMS_KIND_RGFX = 1 };
 enum { HV_REIMS_IRQ_GFX = 1u, HV_REIMS_IRQ_IOSFC = 2u };
 
 typedef struct {
@@ -65,7 +70,9 @@ typedef struct {
     /* 0.3.128: the tablet's cores the Mac's CPUs run on, one bit each (0: not told), written by the engine: the app
        keeps the threads that answer the Mac's GPU registers off them. */
     uint64_t mac_cores;
-    uint64_t pad[4];
+    /* 3: what the device is (HV_REIMS_KIND_*), and for RGFX its region (above). 32 bytes, as the pad they took. */
+    uint32_t kind, pad1;
+    uint64_t region_pa, region_size, region_off;
     HvReimsSlot slot[HV_REIMS_SLOTS];
 } HvReimsHeader;
 

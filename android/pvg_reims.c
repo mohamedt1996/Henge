@@ -21,6 +21,8 @@
 #include "gicv3.h"
 #include "machine.h"
 #include "vmapple.h"
+#include "pcie.h"
+#include <sys/stat.h>
 
 void hv_android_share_with_app(const char *path);
 void hv_pvg_lite_mode(uint32_t *width, uint32_t *height);
@@ -296,15 +298,15 @@ static void *irq_thread(void *arg) {
     return NULL;
 }
 
-/* vmapple.c's hook: 1 if the GPU is the app's (HV_GPU_REIMS names the file), else 0 for pvg_lite. */
-int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t iosfc_pa, int gfx_irq, int iosfc_irq) {
-    const char *path = getenv("HV_GPU_REIMS");
-    if (!path || !*path) return 0;
+/* The link file (HV_GPU_REIMS) and its header, filled and published, and the app waited for: the header, or NULL (the
+   reason logged) for the GPU the engine has itself. `rgfx` names today's runtime's device and its region. */
+static HvReimsHeader *link_make(HvMachine *m, const char *path, uint32_t kind, uint64_t region_pa, uint64_t region_size,
+                                uint64_t region_off) {
     HvRam *ram = hv_ram_lookup(m, VMAPPLE_MEM);
     const char *file = getenv("HV_RAM_FILE");
     if (!ram || !file || !*file) {
         fprintf(stderr, "hengevm: reims: guest RAM is not a file the app can map; GPU off\n");
-        return 0;
+        return NULL;
     }
     /* The app opens guest RAM the moment it sees the magic below: give it the RAM file first. runner.c shares
        it only after hv_vm_create returns, by which time the app had already hit EACCES and given up. */
@@ -317,13 +319,15 @@ int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t i
     if (fd < 0 || ftruncate(fd, HV_REIMS_FILE_BYTES) != 0) {
         fprintf(stderr, "hengevm: reims: %s: %s; using GPU instead\n", path, strerror(errno));
         if (fd >= 0) close(fd);
-        return 0;
+        return NULL;
     }
     HvReimsHeader *h = mmap(NULL, HV_REIMS_FILE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
-    if (h == MAP_FAILED) return 0;
+    if (h == MAP_FAILED) return NULL;
     memset(h, 0, sizeof *h);
     h->version = HV_REIMS_VERSION;
+    h->kind = kind;
+    h->region_pa = region_pa, h->region_size = region_size, h->region_off = region_off;
     h->ram_pa = ram->pa, h->ram_size = ram->size;
     snprintf(h->ram_file, sizeof h->ram_file, "%s", file);
     {   /* The Mac's RAM in memory (HV_RAM_MEMFD): its name, /proc/<engine>/fd/<n>, is one Android lets no app
@@ -370,8 +374,20 @@ int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t i
         munmap(h, HV_REIMS_FILE_BYTES);
         unlink(path);
         R.h = NULL;
-        return 0;
+        return NULL;
     }
+    return h;
+}
+
+/* vmapple.c's hook: 1 if the GPU is the app's (HV_GPU_REIMS names the file), else 0 for pvg_lite. With HV_GPU_RGFX the
+   app's GPU is today's runtime's PCI device instead (hv_rgfx_external_create), and Apple's stays pvg_lite. */
+int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t iosfc_pa, int gfx_irq, int iosfc_irq) {
+    const char *path = getenv("HV_GPU_REIMS");
+    if (!path || !*path) return 0;
+    const char *rg = getenv("HV_GPU_RGFX");
+    if (rg && *rg == '1') return 0;
+    HvReimsHeader *h = link_make(m, path, HV_REIMS_KIND_PVG, 0, 0, 0);
+    if (!h) return 0;
     R = (Reims){h, m, gic, gfx_irq, iosfc_irq, 0, 0, 0};
     /* Self-locked, as the GIC: each access waits for the app, and under the engine's device lock that wait
        stalled every other device for the other vCPU (a timer or UART access queued behind a GPU register).
@@ -385,6 +401,211 @@ int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t i
     pthread_detach(t);
     fprintf(stderr, "hengevm: GPU: reims-vgpu in the app, through %s\n", path);
     return 1;
+}
+
+/* ------ Graphics: rgfx: today's reims-vgpu, its own PCI GPU (android/gpu/rgfx) ------
+
+   reims-graphics (1234:5247, class 0x0380) as QEMU's reims-graphics-pci gives it: BAR 0, 4 KiB of registers, the
+   one MSI-X vector's table at 0x800 and PBA at 0xc00; BAR 2, the region, 1 GiB, 64-bit prefetchable; BAR 4, the
+   doorbell pages, 4 MiB. The registers below the table and BAR 4's writes go to the app (forward); the MSI-X
+   capability and table are the engine's. BAR 2 is memory, not registers: the RAM's file past the Mac's RAM (on
+   Gunyah Henge's reserved memory, 2 MB pages), which the app's library maps as the region (HENGE_RGFX_REGION_FD,
+   android/gpu/rgfx/region_fd.py) and the engine gives the guest at RGFX_REGION_PA, where Ambrosia's GPU module
+   (firmware/ambrosia/ReimsGraphicsModule.c) places BAR 2 under Henge's PCIe window. */
+#define RGFX_REGION_PA 0x80000000ull
+#define RGFX_REGION_SIZE (1ull << 30)
+#define RGFX_REGS 4096u
+#define RGFX_MSIX_TABLE 0x800u
+#define RGFX_MSIX_PBA 0xc00u
+#define RGFX_DOORBELLS (4ull << 20)
+#define RGFX_CAP_MSIX 0x40u
+
+typedef struct {
+    HvPciDev pci;
+    HvMachine *m;
+    uint32_t table[4]; /* the vector's address low, high, data, control (bit 0: masked) */
+    uint32_t pba;
+    uint8_t *region;
+    uint64_t raised, delivered, held;
+    pthread_mutex_t lock;
+} Rgfx;
+
+static Rgfx G;
+
+static int rgfx_msix_on(void) {
+    uint16_t ctl;
+    memcpy(&ctl, G.pci.config + RGFX_CAP_MSIX + 2, 2);
+    return (ctl & 0x8000) && !(ctl & 0x4000) && (G.pci.config[0x04] & 0x4); /* enabled, not function-masked, bus master */
+}
+
+/* The vector's message: its data written to its address (vmapple's MSI frame, GICv2m-style: hv_gicv3_pend of the SPI). */
+static void rgfx_deliver_locked(void) {
+    if (!rgfx_msix_on() || (G.table[3] & 1)) { G.pba |= 1; G.held++; return; }
+    G.pba &= ~1u;
+    uint64_t addr = (uint64_t)G.table[1] << 32 | G.table[0];
+    uint32_t data = G.table[2];
+    pthread_mutex_unlock(&G.lock);
+    hv_phys_write(G.m, addr, &data, 4);
+    pthread_mutex_lock(&G.lock);
+    G.delivered++;
+}
+
+static void rgfx_raise(void) {
+    pthread_mutex_lock(&G.lock);
+    G.raised++;
+    rgfx_deliver_locked();
+    pthread_mutex_unlock(&G.lock);
+}
+
+static uint64_t rgfx_bar_read(HvPciDev *d, int bar, uint64_t off, unsigned size) {
+    (void)d;
+    if (bar == 0) {
+        if (off < RGFX_MSIX_TABLE) return forward(HV_REIMS_GFX, 0, off, 0, size);
+        uint64_t v = 0;
+        pthread_mutex_lock(&G.lock);
+        if (off >= RGFX_MSIX_TABLE && off + size <= RGFX_MSIX_TABLE + 16) memcpy(&v, (uint8_t *)G.table + (off - RGFX_MSIX_TABLE), size);
+        else if (off >= RGFX_MSIX_PBA && off + size <= RGFX_MSIX_PBA + 8) v = off == RGFX_MSIX_PBA ? G.pba : 0;
+        pthread_mutex_unlock(&G.lock);
+        return v;
+    }
+    if (bar == 2 && G.region && off + size <= RGFX_REGION_SIZE) { /* only where the region is not RAM to the CPU */
+        uint64_t v = 0;
+        memcpy(&v, G.region + off, size);
+        return v;
+    }
+    return 0; /* BAR 4 reads 0 */
+}
+
+static void rgfx_bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned size) {
+    (void)d;
+    if (bar == 0) {
+        if (off < RGFX_MSIX_TABLE) { forward(HV_REIMS_GFX, 1, off, v, size); return; }
+        pthread_mutex_lock(&G.lock);
+        if (off >= RGFX_MSIX_TABLE && off + size <= RGFX_MSIX_TABLE + 16) {
+            memcpy((uint8_t *)G.table + (off - RGFX_MSIX_TABLE), &v, size);
+            if ((G.pba & 1) && !(G.table[3] & 1)) rgfx_deliver_locked(); /* unmasked with one held */
+        }
+        pthread_mutex_unlock(&G.lock);
+        return;
+    }
+    if (bar == 4) { forward(HV_REIMS_DOORBELLS, 1, off, v, size); return; }
+    if (bar == 2 && G.region && off + size <= RGFX_REGION_SIZE) memcpy(G.region + off, &v, size);
+}
+
+void hv_rgfx_check_bars(void);
+static void *rgfx_irq_thread(void *arg) {
+    (void)arg;
+    uint32_t seen = __atomic_load_n(&R.h->irq_seq, __ATOMIC_ACQUIRE);
+    uint64_t shown = ~0ull;
+    for (;;) {
+        /* The BARs and MSI-X as the guest set them, in the log each time they change (Ambrosia's module, then macOS). */
+        uint64_t now = hv_pci_bar_addr(&G.pci, 0) ^ hv_pci_bar_addr(&G.pci, 2) * 3 ^ hv_pci_bar_addr(&G.pci, 4) * 5 ^ (uint64_t)rgfx_msix_on();
+        if (now != shown) shown = now, hv_rgfx_check_bars();
+        uint32_t bits = __atomic_exchange_n(&R.h->irq_bits, 0, __ATOMIC_ACQ_REL);
+        if (bits & HV_REIMS_IRQ_GFX) {
+            rgfx_raise();
+            if (R.m->ncpus == 1) hv_machine_wake(R.m);
+            __atomic_fetch_add(&R.h->irqs, 1, __ATOMIC_RELAXED);
+            continue;
+        }
+        struct timespec t = {1, 0};
+        futex(&R.h->irq_seq, FUTEX_WAIT, seen, &t);
+        seen = __atomic_load_n(&R.h->irq_seq, __ATOMIC_ACQUIRE);
+    }
+    return NULL;
+}
+
+/* The region's memory: the RAM's file from the first 2 MB past the Mac's RAM (HV_RAM_FD; on Gunyah the reserved
+   memory, whose size Henge leaves room in, devices/vmapple.c). A RAM file without the room grows by it, where it
+   may (a file or an unsealed memfd); the reserved memory cannot. Its offset in the file, or -1. */
+static int64_t rgfx_region_offset(HvRam *ram) {
+    const char *number = getenv("HV_RAM_FD");
+    int fd = number && *number ? atoi(number) : -1;
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0) {
+        fprintf(stderr, "hengevm: rgfx: the Mac's RAM has no descriptor (HV_RAM_FD) the region can share\n");
+        return -1;
+    }
+    uint64_t off = (ram->size + (2ull << 20) - 1) & ~((2ull << 20) - 1);
+    if ((uint64_t)st.st_size < off + RGFX_REGION_SIZE && ftruncate(fd, (off_t)(off + RGFX_REGION_SIZE)) != 0) {
+        fprintf(stderr, "hengevm: rgfx: the Mac's RAM file holds %llu MB, %llu MB short of the GPU's 1024 MB region past the "
+                        "Mac's %llu MB (%s)\n", (unsigned long long)(st.st_size >> 20),
+                (unsigned long long)((off + RGFX_REGION_SIZE - (uint64_t)st.st_size) >> 20), (unsigned long long)(ram->size >> 20),
+                strerror(errno));
+        return -1;
+    }
+    G.region = mmap(NULL, RGFX_REGION_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)off);
+    if (G.region == MAP_FAILED) {
+        G.region = NULL;
+        fprintf(stderr, "hengevm: rgfx: mapping the region: %s\n", strerror(errno));
+        return -1;
+    }
+    return (int64_t)off;
+}
+
+uint8_t *hv_rgfx_region(uint64_t *pa, uint64_t *size, uint64_t *off) {
+    if (!G.region || !R.h) return NULL;
+    *pa = RGFX_REGION_PA, *size = RGFX_REGION_SIZE, *off = R.h->region_off;
+    return G.region;
+}
+
+/* vmapple.c's hook, after its PCIe bus: 1 if today's runtime's GPU is on the bus (HV_GPU_RGFX=1 and HV_GPU_REIMS
+   names the link file), else 0. */
+int hv_rgfx_external_create(HvMachine *m, HvGic *gic, HvPcie *pcie) {
+    const char *path = getenv("HV_GPU_REIMS"), *rg = getenv("HV_GPU_RGFX");
+    if (!path || !*path || !rg || *rg != '1') return 0;
+    HvRam *ram = hv_ram_lookup(m, VMAPPLE_MEM);
+    if (!ram) return 0;
+    pthread_mutex_init(&G.lock, NULL);
+    int64_t off = rgfx_region_offset(ram);
+    if (off < 0) {
+        fprintf(stderr, "hengevm: rgfx: no GPU memory; today's runtime's GPU is off\n");
+        return 0;
+    }
+    HvReimsHeader *h = link_make(m, path, HV_REIMS_KIND_RGFX, RGFX_REGION_PA, RGFX_REGION_SIZE, (uint64_t)off);
+    if (!h) { munmap(G.region, RGFX_REGION_SIZE), G.region = NULL; return 0; }
+    R = (Reims){h, m, gic, 0, 0, 0, 0, 0};
+    G.m = m;
+    G.table[3] = 1; /* masked at reset */
+    HvPciDev *d = &G.pci;
+    hv_pci_init(d, 0x1234, 0x5247, 0x03800000, 0x1af4, 0x1100);
+    hv_pci_add_bar(d, 0, RGFX_REGS, 1);
+    hv_pci_add_bar(d, 2, RGFX_REGION_SIZE, 1);
+    d->config[0x10 + 2 * 4] |= 0x8; /* prefetchable */
+    hv_pci_add_bar(d, 4, RGFX_DOORBELLS, 1);
+    /* MSI-X: one vector, table and PBA in BAR 0. */
+    d->config[0x06] |= 0x10; /* capabilities list */
+    d->config[0x34] = RGFX_CAP_MSIX;
+    uint8_t *c = d->config + RGFX_CAP_MSIX;
+    c[0] = 0x11, c[1] = 0;
+    c[2] = 0, c[3] = 0;          /* table size 1 (N-1 = 0); enable and function mask written by the guest */
+    uint32_t t = RGFX_MSIX_TABLE | 0, p = RGFX_MSIX_PBA | 0;
+    memcpy(c + 4, &t, 4), memcpy(c + 8, &p, 4);
+    d->wmask[RGFX_CAP_MSIX + 3] = 0xc0;
+    d->config[0x3d] = 1;
+    d->opaque = &G;
+    d->bar_read = rgfx_bar_read;
+    d->bar_write = rgfx_bar_write;
+    int slot = hv_pcie_attach(pcie, d);
+    /* BAR 2 is RAM to the CPU at the address the module gives it: the region, before the PCIe window's MMIO. */
+    hv_machine_add_ram(m, RGFX_REGION_PA, RGFX_REGION_SIZE, G.region, 0);
+    pthread_t th;
+    pthread_create(&th, NULL, rgfx_irq_thread, NULL);
+    pthread_detach(th);
+    fprintf(stderr, "hengevm: GPU: today's reims-vgpu (reims-graphics 1234:5247) at 00:%02x.0 in the app, through %s; its "
+                    "region is %llu MB of the RAM's file at +%llu MB, at %#llx in the Mac\n", slot, path,
+            (unsigned long long)(RGFX_REGION_SIZE >> 20), (unsigned long long)((uint64_t)off >> 20), (unsigned long long)RGFX_REGION_PA);
+    return 1;
+}
+
+/* BAR 2 where the guest put it: the module's address, else a line saying where (the region is RAM at RGFX_REGION_PA only). */
+void hv_rgfx_check_bars(void) {
+    if (!R.h || R.h->kind != HV_REIMS_KIND_RGFX) return;
+    uint64_t b0 = hv_pci_bar_addr(&G.pci, 0), b2 = hv_pci_bar_addr(&G.pci, 2), b4 = hv_pci_bar_addr(&G.pci, 4);
+    fprintf(stderr, "hengevm: rgfx: BARs: registers %#llx, region %#llx%s, doorbells %#llx; MSI-X %s; %llu interrupts raised, "
+                    "%llu delivered, %llu held\n", (unsigned long long)b0, (unsigned long long)b2,
+            b2 == RGFX_REGION_PA ? "" : " (not where its memory is: the GPU's memory is reached through the bus)", (unsigned long long)b4,
+            rgfx_msix_on() ? "on" : "off", (unsigned long long)G.raised, (unsigned long long)G.delivered, (unsigned long long)G.held);
 }
 
 /* host/vm.c's hook (weak there): the guest's cursor as the app last placed it, for the pointer correction

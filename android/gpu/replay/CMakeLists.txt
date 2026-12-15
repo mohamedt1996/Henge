@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 # Turnip's loader (reims/turnip_load.cpp) is always in: Device check's test of the new GPU runtime
 # (newrt/probe_jni.c) opens the app's Turnips with it, with or without reims.
 add_library(hengegpu SHARED guest.c objects.c pixels.c screen_vk.c shaders.c draw.c replay.c jni.c
-            ../newrt/probe_jni.c ../reims/turnip_load.cpp
+            ../newrt/probe_jni.c ../reims/turnip_load.cpp ../rgfx/host.c
             ../reims/linkernsbypass/android_linker_ns.cpp ../reims/linkernsbypass/elf_soname_patcher.cpp)
 target_compile_options(hengegpu PRIVATE -O2 -Wall -Wno-unused-parameter -D_GNU_SOURCE)
 target_link_libraries(hengegpu vulkan android log m dl)

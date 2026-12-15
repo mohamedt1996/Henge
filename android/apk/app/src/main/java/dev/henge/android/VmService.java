@@ -327,8 +327,12 @@ public class VmService extends Service {
                 }
             }
         }
+        // 0.3.138, Settings > GPU device: Today's runtime (Ambrosia + Graphics: reims): today's reims-vgpu
+        // (android/gpu/rgfx) is a PCI GPU on the Mac's bus, in this process; Apple's display stays the engine's own.
+        final boolean rgfx = "reims".equals(gpu) && !"install".equals(mode) && ambrosia
+                && "rgfx".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("gpuDevice", "apple")) && GpuView.rgfxBundled(this);
         try (FileOutputStream o = new FileOutputStream(active)) {
-            o.write((("install".equals(mode) ? "install" : turnip && "reims".equals(gpu) ? (ours ? "reims-turnip-henge" : "reims-turnip") : gpu)
+            o.write((("install".equals(mode) ? "install" : rgfx ? "reims-rgfx" : turnip && "reims".equals(gpu) ? (ours ? "reims-turnip-henge" : "reims-turnip") : gpu)
                     + "@" + build).getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) { }
         File lib = libraryDir(this), image = findImage(this, release);
@@ -405,7 +409,10 @@ public class VmService extends Service {
             else if (turnipAsked && lib2 == null) appendLog(log, "henge app: this build has no Turnip; the system's Vulkan driver is used");
             else if (turnipAsked) appendLog(log, "henge app: Turnip took this build of the app down before; the system's Vulkan driver is used");
         }
-        if (reims && !(GpuView.loaded && GpuView.nativeReimsStart(new File(mac, "gpu.reims").getPath(), log.getPath(),
+        if (rgfx) {
+            if (!(GpuView.loaded && GpuView.nativeRgfxStart(new File(mac, "gpu.reims").getPath(), log.getPath(), reimsHomeDir(this).getPath())))
+                appendLog(log, "henge app: today's runtime could not start in the app; its GPU device will not answer");
+        } else if (reims && !(GpuView.loaded && GpuView.nativeReimsStart(new File(mac, "gpu.reims").getPath(), log.getPath(),
                 reimsHomeDir(this).getPath(), vulkanLib)))
             appendLog(log, "henge app: this build has no reims-vgpu; the GPU will not answer");
         int code = -1;
@@ -520,6 +527,7 @@ public class VmService extends Service {
             // (devices/xhci.c), which Android's pointer drives (ScreenActivity, message 251).
             pb.environment().put("HV_USB_TABLET",
                     "capture".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("mouse", "android")) ? "0" : "1");
+            if (rgfx) pb.environment().put("HV_GPU_RGFX", "1");
             if (reims) {
                 String macScreen = getSharedPreferences("henge", MODE_PRIVATE).getString("reimsMode", "1280x800");
                 pb.environment().put("HV_REIMS_MODE", "half".equals(macScreen) ? halfScreen(this) : macScreen);
@@ -551,7 +559,7 @@ public class VmService extends Service {
         if (!install) hugePages(log, false);
         if (!install) coreTuningBack(log, getSharedPreferences("henge", MODE_PRIVATE));
         if (gunyah()) DeviceCheck.sh(true, "rm -f " + sq(new File(files, "gunyah-kmsg.txt").getPath()) + "; true"); // it ended: no reset
-        if (reims && GpuView.loaded) GpuView.nativeReimsStop();
+        if (reims && GpuView.loaded) { if (rgfx) GpuView.nativeRgfxStop(); else GpuView.nativeReimsStop(); }
         active.delete();
         if (!install) appendLog(log, "henge app: the engine exited (" + code + ")");
         exportLog(this);
@@ -602,7 +610,10 @@ public class VmService extends Service {
         long logFrom = log.length();
         logLastCrash(log);
         appendLog(log, "henge app: the Mac was still running (engine " + pid + ") after the app's process ended: taken back");
-        if (reims && GpuView.loaded) {
+        if ("reims-rgfx".equals(lastMode) && GpuView.loaded) {
+            if (!GpuView.nativeRgfxStart(new File(mac, "gpu.reims").getPath(), log.getPath(), reimsHomeDir(this).getPath()))
+                appendLog(log, "henge app: today's runtime could not start again; Stop the Mac and start it");
+        } else if (reims && GpuView.loaded) {
             String vulkanLib = null;
             File t = "reims-turnip-henge".equals(lastMode) ? GpuView.turnipHenge(this)
                     : "reims-turnip".equals(lastMode) ? GpuView.turnip(this) : null;
@@ -632,7 +643,7 @@ public class VmService extends Service {
         while (liveEngine(this) == pid) {
             try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
         }
-        if (reims && GpuView.loaded) GpuView.nativeReimsStop();
+        if (reims && GpuView.loaded) { if ("reims-rgfx".equals(lastMode)) GpuView.nativeRgfxStop(); else GpuView.nativeReimsStop(); }
         int uid = android.os.Process.myUid();
         DeviceCheck.sh(true, "chown -R " + uid + ":" + uid + " " + sq(files.getPath()) + " " + sq(getCacheDir().getPath())
                 + "; restorecon -RF " + sq(files.getPath()) + " 2>/dev/null; rm -f " + sq(new File(files, "engine.root").getPath())
@@ -1406,6 +1417,13 @@ public class VmService extends Service {
         catch (java.io.IOException e) { return false; }
     }
 
+    /** 0.3.138, Settings > GPU device: Today's runtime, and it can be used: Ambrosia, Graphics: reims, the library in the build. */
+    static boolean rgfxChosen(Context c) {
+        android.content.SharedPreferences p = c.getSharedPreferences("henge", MODE_PRIVATE);
+        return ambrosiaChosen(c) && "reims".equals(p.getString("gpu", "")) && "rgfx".equals(p.getString("gpuDevice", "apple"))
+                && GpuView.rgfxBundled(c);
+    }
+
     /** Settings > Boot firmware: Ambrosia, and it can be used: in this build (JIT, or Gunyah from 0.3.133). */
     static boolean ambrosiaChosen(Context c) {
         return "ambrosia".equals(c.getSharedPreferences("henge", MODE_PRIVATE).getString("bootFirmware", "apple"))
@@ -1417,8 +1435,18 @@ public class VmService extends Service {
         File dir = new File(c.getFilesDir(), "ambrosia");
         dir.mkdirs();
         File[] out = new File[2];
-        String[] names = {"ambrosia.bin", "verbose.cpio"};
+        // 0.3.138, Settings > GPU device: Today's runtime: the bundle with today's reims-vgpu's module (android/ambrosia).
+        boolean rgfx = rgfxChosen(c);
+        String[] names = {"ambrosia.bin", rgfx ? "rgfx.cpio" : "verbose.cpio"};
         for (int i = 0; i < 2; i++) {
+            if (i == 1 && rgfx) {
+                try (java.io.InputStream in = c.getAssets().open("ambrosia/rgfx.cpio")) { }
+                catch (java.io.IOException e) {
+                    names[1] = "verbose.cpio";
+                    appendLog(log, "henge app: this build has no Ambrosia module for today's runtime (its CI step failed): "
+                            + "Ambrosia draws nothing on the new GPU");
+                }
+            }
             File f = new File(dir, names[i]);
             try (java.io.InputStream in = c.getAssets().open("ambrosia/" + names[i]);
                  java.io.OutputStream o = new java.io.FileOutputStream(f)) {

@@ -78,6 +78,16 @@ public class GpuView extends SurfaceView implements SurfaceHolder.Callback {
      */
     static native String nativeNewRuntimeProbe(String probePath, String driverPath);
     static native void nativeReimsStop();
+    /**
+     * Graphics: today's runtime (0.3.138): today's reims-vgpu (libhenge_rgfx.so, android/gpu/rgfx) as a PCI GPU
+     * for the VM VmService runs, over the same link file as Graphics: reims. False where the build has no
+     * libhenge_rgfx.so or the link never came up; the log says which.
+     */
+    static native boolean nativeRgfxStart(String linkPath, String logPath, String homeDir);
+    static native void nativeRgfxStop();
+    static boolean rgfxBundled(Context c) {
+        return new java.io.File(c.getApplicationInfo().nativeLibraryDir, "libhenge_rgfx.so").exists();
+    }
     /** Settings > Mouse: Android's pointer: the Mac's pointer left out of the frames (Android draws it). */
     static native void nativeReimsNativePointer(boolean on);
     /** The Mac's screen size as the guest set it (two ints, 0s before it has). */
