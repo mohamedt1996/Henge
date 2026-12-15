@@ -2318,21 +2318,46 @@ static int gpu_area_test(int gs, int pieces) {
                 (unsigned long long)pa, (unsigned long long)mb);
         return pieces;
     }
-    int fd = memfd_create("henge-gpu-test", MFD_CLOEXEC);
+    /* 0.3.135: from the reserved memory past the Mac's RAM first (already 2 MB pages, pinned): 0.3.134's own memfd
+       got none, as huge pages for shared memory are turned on only when the RAM is not reserved. */
+    uint64_t off = (B->ram_size + two - 1) & ~(two - 1), have = 0;
+    struct stat st;
+    int fd = -1, from_reserve = 0;
+    if (B->ram_reserved && B->ram_fd >= 0 && fstat(B->ram_fd, &st) == 0) have = (uint64_t)st.st_size;
+    if (have >= off + size) fd = dup(B->ram_fd), from_reserve = fd >= 0;
+    else {
+        if (B->ram_reserved)
+            fprintf(stderr, "gunyah: GPU memory test: the reserved memory is %llu MB, the Mac's RAM %llu: %llu MB more is "
+                            "needed for the test there (Settings > Gunyah memory, or a lower RAM setting); trying other memory\n",
+                    (unsigned long long)(have >> 20), (unsigned long long)(B->ram_size >> 20),
+                    (unsigned long long)((off + size - have) >> 20));
+        put_file("/sys/kernel/mm/transparent_hugepage/shmem_enabled", "advise");
+        put_file("/sys/kernel/mm/transparent_hugepage/defrag", "madvise");
+        put_file("/proc/sys/vm/drop_caches", "3");
+        put_file("/proc/sys/vm/compact_memory", "1");
+        fd = memfd_create("henge-gpu-test", MFD_CLOEXEC);
+        if (fd >= 0 && ftruncate(fd, (off_t)size) != 0) close(fd), fd = -1;
+        off = 0;
+    }
     uint8_t *raw = MAP_FAILED, *a = NULL;
-    if (fd >= 0 && ftruncate(fd, (off_t)size) == 0) {
+    if (fd >= 0) {
         raw = mmap(NULL, size + two, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (raw != MAP_FAILED) {
             a = (uint8_t *)(((uintptr_t)raw + two - 1) & ~(uintptr_t)(two - 1));
-            if (mmap(a, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) a = NULL;
+            if (mmap(a, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, (off_t)off) == MAP_FAILED) a = NULL;
         }
     }
     if (fd >= 0) close(fd);
     if (!a) { fprintf(stderr, "gunyah: GPU memory test: no memory for it (%s): no test\n", strerror(errno)); return pieces; }
     madvise(a, size, MADV_HUGEPAGE);
     memset(a, 0, size);
-    for (uint64_t o = 0; o < size; o += two) madvise(a + o, two, 25 /* MADV_COLLAPSE */);
+    for (int pass = 0; pass < (from_reserve ? 1 : 3); pass++) {
+        if (pass) put_file("/proc/sys/vm/compact_memory", "1");
+        for (uint64_t o = 0; o < size; o += two) madvise(a + o, two, 25 /* MADV_COLLAPSE */);
+    }
     mlock(a, size);
+    fprintf(stderr, "gunyah: GPU memory test: %llu MB from %s\n", (unsigned long long)mb,
+            from_reserve ? "the reserved memory past the Mac's RAM" : "a new memory file");
     dc_range(a, size, 1); /* the zeros in memory, no line left here to hide the VM's stores (its MMU is off) */
     uint64_t nch = size >> 21, h = 0;
     uint8_t *kind = calloc(nch, 1);

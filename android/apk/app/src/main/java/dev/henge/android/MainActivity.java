@@ -1214,10 +1214,12 @@ public class MainActivity extends Activity {
         LinearLayout c = card(22);
         c.addView(text("Gunyah memory", 16, TEXT, true));
         c.addView(gap(6));
-        int mb = Math.min(ramMb(), 3072);
+        // 0.3.135: with Ambrosia, 256 MB more past the Mac's RAM, for the GPU memory test (in 2 MB pieces too).
+        int extra = VmService.ambrosiaChosen(this) ? 256 : 0, mb = Math.min(ramMb(), 3072) + extra;
         String bin = getApplicationInfo().nativeLibraryDir + "/libghreserve.so";
         c.addView(text("Gunyah takes the Mac's RAM only in 2 MB pieces, and Android's memory gets cut up as it runs. "
-                + "Reserving holds " + mb + " MB (the RAM setting, at most 3072) for the Mac, pinned: Android cannot use it "
+                + "Reserving holds " + mb + " MB (the RAM setting, at most 3072" + (extra > 0 ? ", plus " + extra + " MB for Ambrosia's GPU memory test" : "")
+                + ") for the Mac, pinned: Android cannot use it "
                 + "until you release it. Reserve at boot takes it right after the tablet starts, when it is whole "
                 + "(needs the henge-gunyah Magisk module, version 2).", 13, DIM, false));
         c.addView(gap(10));
