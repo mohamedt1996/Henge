@@ -1127,7 +1127,9 @@ static void put_file(const char *path, const char *v) {
     close(fd);
 }
 
-static void classify(uint8_t *kind, uint64_t nchunks);
+static void classify_at(const uint8_t *base, uint8_t *kind, uint64_t nchunks);
+#define classify(kind, n) classify_at(B->ram, kind, n)
+static void gpu_area_report(void);
 static int ram_ready(void) {
     uint64_t mb = B->ram_size >> 20, two = 2ull << 20;
     if ((uintptr_t)B->ram & (two - 1)) {
@@ -1187,7 +1189,7 @@ static uint64_t pfn_of(int pm, const uint8_t *va) {
     if (pread(pm, &e, 8, (off_t)(((uintptr_t)va >> 12) * 8)) != 8 || !(e >> 63)) return 0;
     return e & ((1ull << 55) - 1);
 }
-static void classify(uint8_t *kind, uint64_t nchunks) {
+static void classify_at(const uint8_t *base, uint8_t *kind, uint64_t nchunks) {
     memset(kind, 0, nchunks);
     int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC), kf = open("/proc/kpageflags", O_RDONLY | O_CLOEXEC);
     if (pm < 0 || kf < 0) {
@@ -1197,7 +1199,7 @@ static void classify(uint8_t *kind, uint64_t nchunks) {
         return;
     }
     for (uint64_t c = 0; c < nchunks; c++) {
-        const uint8_t *va = B->ram + (c << 21);
+        const uint8_t *va = base + (c << 21);
         uint64_t first = pfn_of(pm, va), last = pfn_of(pm, va + (2u << 20) - 4096), flags = 0;
         if (!first || (first & 511) || last != first + 511) continue;
         if (pread(kf, &flags, 8, (off_t)(first * 8)) == 8 && (flags >> 22 & 1)) kind[c] = 1;
@@ -1278,6 +1280,8 @@ static void shim_report(uint64_t off, uint64_t v) {
         say("gunyah: shim: %llu interrupt doorbells now clear themselves once delivered%s (first capability %#llx)\n",
             (unsigned long long)v, e, (unsigned long long)shim_rep[19]);
     }
+    if (i == 20) say("gunyah: shim: GPU memory test piece %llu refused 4 times: left out\n", (unsigned long long)(v - 1));
+    if (i == 0 && v == 3) gpu_area_report();
     if (i == 16 && v % 16 == 0) say("gunyah: shim: still refused after %llu tries (one each 50 ms; 64 at most)\n", (unsigned long long)v);
     if (i == 0) {
         say("gunyah: shim: %s\n", phase_name(v));
@@ -2293,6 +2297,92 @@ static int fail(const char *what) {
 
 /* Returns 0 / an HV_EXIT reason once the VM is over, or HV_GUNYAH_NOT_STARTED when nothing of Gunyah's was started
    (the caller lets Henge's CPUs go on). */
+/* 0.3.134, Ambrosia: where can the reims GPU's memory BAR (its 1 GiB region, 64-bit prefetchable, which macOS
+   places below 4 GiB, aligned to its size: 0x80000000 under Ambrosia's GPU module) live under Gunyah? Not as device
+   memory (Gunyah hands Henge only faults below 1 GB), so as memory shared into the VM, which the shim accepts before
+   the kernel runs. A test area (HV_GUNYAH_GPU_TEST_MB, 256 by default with Ambrosia, 0 for none; at
+   HV_GUNYAH_GPU_TEST_PA, 0x80000000 by default: below the VM's region, where the resource manager may keep its own)
+   is shared as optional pieces: the shim leaves out what is refused, and writes each accepted piece's address at its
+   start, which Henge reads back here. Nothing in the kernel's tree points at it. */
+static uint8_t *gpu_test;
+static uint64_t gpu_test_pa, gpu_test_size;
+static int gpu_test_first;
+static int gpu_area_test(int gs, int pieces) {
+    const char *e = getenv("HV_GUNYAH_GPU_TEST_MB"), *pe = getenv("HV_GUNYAH_GPU_TEST_PA");
+    uint64_t mb = e && *e ? strtoull(e, NULL, 10) : hv_vmapple_ambrosia() ? 256 : 0, two = 2ull << 20;
+    uint64_t pa = pe && *pe ? strtoull(pe, NULL, 16) & ~(two - 1) : 0x80000000ull, size = (mb << 20) & ~(two - 1);
+    if (!size) return pieces;
+    if (pa < 0x40000000ull || (pa < BOOT_PA + BOOT_SIZE && pa + size > BOOT_PA) ||
+        (pa < VMAPPLE_MEM + B->ram_size && pa + size > VMAPPLE_MEM) || pa + size > BOOT_PA + 0xffffffffull) {
+        fprintf(stderr, "gunyah: GPU memory test: %#llx (%llu MB) overlaps the VM's region or the Mac's RAM, or is out of reach: no test\n",
+                (unsigned long long)pa, (unsigned long long)mb);
+        return pieces;
+    }
+    int fd = memfd_create("henge-gpu-test", MFD_CLOEXEC);
+    uint8_t *raw = MAP_FAILED, *a = NULL;
+    if (fd >= 0 && ftruncate(fd, (off_t)size) == 0) {
+        raw = mmap(NULL, size + two, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw != MAP_FAILED) {
+            a = (uint8_t *)(((uintptr_t)raw + two - 1) & ~(uintptr_t)(two - 1));
+            if (mmap(a, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) a = NULL;
+        }
+    }
+    if (fd >= 0) close(fd);
+    if (!a) { fprintf(stderr, "gunyah: GPU memory test: no memory for it (%s): no test\n", strerror(errno)); return pieces; }
+    madvise(a, size, MADV_HUGEPAGE);
+    memset(a, 0, size);
+    for (uint64_t o = 0; o < size; o += two) madvise(a + o, two, 25 /* MADV_COLLAPSE */);
+    mlock(a, size);
+    dc_range(a, size, 1); /* the zeros in memory, no line left here to hide the VM's stores (its MMU is off) */
+    uint64_t nch = size >> 21, h = 0;
+    uint8_t *kind = calloc(nch, 1);
+    if (kind) {
+        classify_at(a, kind, nch);
+        for (uint64_t c = 0; c < nch; c++) h += kind[c];
+        free(kind);
+    }
+    if (h < nch) {
+        /* 4 KB pages: 64 MB of them shared reset the tablet (0.3.75), so none are. */
+        fprintf(stderr, "gunyah: GPU memory test: %llu of %llu MB in 2 MB pages: not shared (only 2 MB pages are)\n",
+                (unsigned long long)(h * 2), (unsigned long long)mb);
+        return pieces;
+    }
+    gpu_test = a, gpu_test_pa = pa, gpu_test_size = size, gpu_test_first = pieces;
+    for (uint64_t done = 0; done < size && pieces < MAX_PIECES; pieces++) {
+        uint64_t n = size - done < SHARE_CHUNK ? size - done : SHARE_CHUNK;
+        struct ghsm_share_blob sb = {.vm_fd = vm_fd, .label = 0x4000u + (uint32_t)pieces, .flags = GH_MEM_R | GH_MEM_W | GH_MEM_X,
+                                     .guest_phys_addr = pa + done, .memory_size = n, .userspace_addr = (uintptr_t)a + done};
+        if (ioctl(gs, GHSM_SHARE_BLOB, &sb) < 0) {
+            fprintf(stderr, "gunyah: GPU memory test: sharing %llu MB at %#llx refused: %s\n", (unsigned long long)(n >> 20),
+                    (unsigned long long)(pa + done), strerror(errno));
+            break;
+        }
+        handoff[128 + 3 * pieces] = sb.mem_handle, handoff[129 + 3 * pieces] = pa + done, handoff[130 + 3 * pieces] = n;
+        done += n;
+    }
+    fprintf(stderr, "gunyah: GPU memory test: %d pieces (%llu MB in 2 MB pages) shared at %#llx, below the VM's region at %#llx; "
+                    "the shim accepts them if Gunyah lets it\n", pieces - gpu_test_first, (unsigned long long)mb,
+            (unsigned long long)pa, (unsigned long long)BOOT_PA);
+    return pieces;
+}
+
+/* After the shim's accepts: what of the test area reached the VM, by the addresses the shim wrote. */
+static void gpu_area_report(void) {
+    if (!gpu_test) return;
+    uint64_t ok = 0, n = 0;
+    for (uint64_t o = 0; o < gpu_test_size; o += SHARE_CHUNK, n++) {
+        uint64_t v;
+        dc_range(gpu_test + o, 64, 1);
+        memcpy(&v, gpu_test + o, 8);
+        if (v == gpu_test_pa + o) ok++;
+    }
+    say("gunyah: GPU memory test: %llu of %llu pieces at %#llx accepted and written by the VM, seen here%s\n",
+        (unsigned long long)ok, (unsigned long long)n, (unsigned long long)gpu_test_pa,
+        ok == n ? ": memory below the VM's region works (the GPU's region can be shared there)"
+        : shim_rep[20] ? ": the resource manager refused some" : ": accepted but not seen here");
+    gpu_test = NULL;
+}
+
 int hv_gunyah_run(void) {
     M = hv_vm_machine();
     B = hv_vm_board();
@@ -2426,6 +2516,8 @@ int hv_gunyah_run(void) {
         fprintf(stderr, "gunyah: the Mac's RAM needs more than %d pieces (too much of it in 4 KB pages): reserve it at boot\n", MAX_PIECES);
         return HV_EXIT_UNSUPPORTED;
     }
+    handoff[2] = (uint64_t)pieces; /* the Mac's RAM: every piece must be accepted */
+    pieces = gpu_area_test(gs, pieces);
     handoff[0] = 0x444e414845474e48ull; /* "HNGEHAND" */
     handoff[1] = (uint64_t)pieces;
     fill_state(c0);

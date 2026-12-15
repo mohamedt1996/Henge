@@ -11,7 +11,7 @@
    answers (gunyah.c, HANDOFF_*), and every store to its second half is a report Henge logs.
 
    The hand-over pages (8-byte words, 16 KB of them):
-     T[0] "HNGEHAND", T[1] pieces, T[128 + 3i] handle, gpa, size of piece i (up to 640)
+     T[0] "HNGEHAND", T[1] pieces, T[2] the pieces that must be accepted (0.3.134), T[128 + 3i] handle, gpa, size of piece i (up to 640)
      T[64 + r], r: 0-30 x0-x30, 31 SP_EL1, 32 PC, 33 SPSR (the PSTATE to return to), 34 SCTLR, 35 TTBR0, 36 TTBR1,
        37 TCR, 38 MAIR, 39 AMAIR, 40 VBAR, 41 CONTEXTIDR, 42 TPIDR_EL0, 43 TPIDRRO_EL0, 44 TPIDR_EL1, 45 SP_EL0,
        46 CPACR, 47 CNTKCTL, 48 FPCR, 49 FPSR, 50 MDSCR
@@ -128,6 +128,7 @@ hv_gunyah_shim_start:
     str  x0, [x9, #0x00]
 
     ldr  x21, [x10, #0x08]              /* pieces */
+    ldr  x25, [x10, #0x10]              /* 0.3.134: T[2], the pieces that must be accepted; the rest are optional (a test) */
     mov  x22, #0
     add  x23, x10, #0x400               /* T[128]: the pieces */
 1:  cmp  x22, x21
@@ -142,7 +143,14 @@ hv_gunyah_shim_start:
     cbz  x0, 4f
     subs x24, x24, #1
     b.eq stop
-    mov  x0, #64
+    cmp  x22, x25
+    b.lo 9f
+    cmp  x24, #60
+    b.hi 9f
+    add  x0, x22, #1                    /* an optional piece refused 4 times: left out, the Mac goes on without it */
+    str  x0, [x9, #0xa0]
+    b    8f
+9:  mov  x0, #64
     sub  x0, x0, x24
     str  x0, [x9, #0x80]                /* the tries so far */
     mrs  x12, cntvct_el0                /* 50 ms by the counter (19.2 MHz) before the next: 3 s in all */
@@ -153,8 +161,14 @@ hv_gunyah_shim_start:
     cmp  x12, x11
     b.lo 5b
     b    3b
-4:
-    add  x23, x23, #24
+4:  cmp  x22, x25
+    b.lo 8f
+    ldr  x14, [x23, #8]                 /* an optional piece accepted: its address written at its start, which Henge */
+    str  x14, [x14]                     /* reads back through its own mapping (the same memory on both sides?) */
+    dsb  sy
+    add  x0, x22, #1
+    str  x0, [x9, #0xa8]
+8:  add  x23, x23, #24
     add  x22, x22, #1
     b    1b
 2:  bl   dbfind                         /* 0.3.99: every interrupt doorbell clears itself once delivered */
