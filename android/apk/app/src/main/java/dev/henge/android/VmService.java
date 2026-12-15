@@ -243,8 +243,7 @@ public class VmService extends Service {
         ambrosiaRun = ambrosia;
         if (ambrosia) gpu = "on";
         if (!install && !ambrosia && "ambrosia".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("bootFirmware", "apple")))
-            appendLog(logFile(this), "henge app: Boot firmware: Ambrosia is set, but " + (gunyah() ? "it needs CPU engine: JIT"
-                    : "it is not in this build") + ": this start uses Apple's boot ROM");
+            appendLog(logFile(this), "henge app: Boot firmware: Ambrosia is set, but " + "it is not in this build" + ": this start uses Apple's boot ROM");
         state = install ? "installing" : "running";
         File files = getFilesDir(), mac = macDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
         gatherImages(this);
@@ -1408,10 +1407,10 @@ public class VmService extends Service {
         catch (java.io.IOException e) { return false; }
     }
 
-    /** Settings > Boot firmware: Ambrosia, and it can be used: in this build, on the JIT engine. */
+    /** Settings > Boot firmware: Ambrosia, and it can be used: in this build (JIT, or Gunyah from 0.3.133). */
     static boolean ambrosiaChosen(Context c) {
         return "ambrosia".equals(c.getSharedPreferences("henge", MODE_PRIVATE).getString("bootFirmware", "apple"))
-                && !gunyah() && ambrosiaBundled(c);
+                && ambrosiaBundled(c);
     }
 
     /** Copies Ambrosia's files out of the APK into files/ambrosia (the engine reads them by path): {image, bundle or null}. */

@@ -89,7 +89,11 @@ struct gh_vcpu_run {
 struct ghsm_share_blob { int32_t vm_fd; uint32_t label, flags, mem_handle; uint64_t guest_phys_addr, memory_size, userspace_addr; };
 #define GHSM_SHARE_BLOB _IOWR(0x47, 0x14, struct ghsm_share_blob)
 
-#define BOOT_PA 0x6fe00000ull   /* the VM's own region: just under the Mac's RAM (the tablet takes it, 0.3.74) */
+/* The VM's own region: just under the Mac's RAM (the tablet takes 0x6fe00000, 0.3.74). 0.3.133: with Ambrosia the RAM
+   is at 4 GiB, so the region is at 0xffe00000, in what was the PCIe window (moved below 1 GB under Gunyah, pcie_node).
+   HV_GUNYAH_BOOT_PA=<hex> puts it elsewhere (2 MB aligned, below the RAM). */
+static uint64_t boot_pa = 0x6fe00000ull;
+#define BOOT_PA boot_pa
 #define BOOT_SIZE 0x200000ull
 /* The tree's region: the second megabyte, as the probe has it (its 12 pieces were all accepted; 0.3.78's tree region of
    1.9 MB from 64 KB had the second piece refused, NORESOURCE: the resource manager's own room in the VM's region?). */
@@ -253,7 +257,11 @@ static size_t build_dtb(uint8_t *out, size_t cap, int ncpus, uint64_t size_max) 
     prop_u32(&f, "#size-cells", 2);
     uint32_t base[2] = {(uint32_t)(BOOT_PA >> 32), (uint32_t)BOOT_PA};
     prop_u32s(&f, "base-address", base, 2);
-    prop_u32(&f, "size-max", (uint32_t)size_max); /* one cell, as the probe's (the node above says none) */
+    if (size_max <= 0xffffffffull) prop_u32(&f, "size-max", (uint32_t)size_max); /* one cell, as the probe's (the node above says none) */
+    else { /* 0.3.133: more than 4 GB above the base (a region set lower than 4 GiB less 2 MB with Ambrosia): two cells */
+        uint32_t sm[2] = {(uint32_t)(size_max >> 32), (uint32_t)size_max};
+        prop_u32s(&f, "size-max", sm, 2);
+    }
     end(&f);
     begin(&f, "interrupts");
     prop_u32(&f, "config", GIC);
@@ -488,7 +496,17 @@ static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v;
 static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
 /* boot_args, as iBoot left it for the kernel (vm.c's display scan checks the same fields): its RAM offset, or -1. */
-static int64_t find_boot_args(void) {
+static int64_t find_boot_args(uint64_t hint) {
+    /* 0.3.133: CPU 0's x0 first: at the kernel's entry it is boot_args (Ambrosia's hand-over stops there). */
+    if (hint >= VMAPPLE_MEM && hint + 0x1000 <= VMAPPLE_MEM + B->ram_size && !(hint & 0xfff)) {
+        const uint8_t *p = B->ram + (hint - VMAPPLE_MEM);
+        uint16_t rev, ver;
+        memcpy(&rev, p, 2), memcpy(&ver, p + 2, 2);
+        uint64_t virt = rd64(p + 8), phys = rd64(p + 16), mem = rd64(p + 24);
+        if (rev >= 2 && rev <= 3 && ver >= 1 && ver <= 3 && virt >> 40 == 0xfffffe && phys >= VMAPPLE_MEM &&
+            phys < VMAPPLE_MEM + B->ram_size && mem && mem <= B->ram_size)
+            return (int64_t)(hint - VMAPPLE_MEM);
+    }
     uint64_t limit = B->ram_size < (1ull << 30) ? B->ram_size : 1ull << 30;
     for (uint64_t off = 0; off + 0x1000 <= limit; off += 0x4000) {
         const uint8_t *p = B->ram + off;
@@ -598,7 +616,7 @@ static void pcie_node(const char *name, uint8_t *node, uint8_t *end) {
                     else if (reg && x == 0x40000000u) nx = abs ? (uint32_t)PCIE_ECAM_NEW : (uint32_t)PCIE_MMIO_NEW - rel;
                     else if (!reg && x == 0x40000000u) nx = (uint32_t)PCIE_MMIO_NEW - rel;       /* ranges: MMIO, offset */
                     else if (reg && x == 0x10000000u) nx = (uint32_t)PCIE_ECAM_NEW_SIZE;
-                    else if (x == 0x1fff0000u) nx = (uint32_t)PCIE_MMIO_NEW_SIZE;
+                    else if (x == 0x1fff0000u || x == 0xb0000000u) nx = (uint32_t)PCIE_MMIO_NEW_SIZE; /* Ambrosia's: to 4 GiB */
                     if (nx != x) {
                         memcpy(v + k, &nx, 4);
                         pcie_moved++;
@@ -614,7 +632,7 @@ static void pcie_node(const char *name, uint8_t *node, uint8_t *end) {
 
 /* The patches. Returns 0, or -1 when the kernel was not found (the hand-over does not happen). */
 static int kpatch(void) {
-    int64_t ba = find_boot_args();
+    int64_t ba = find_boot_args(hv_vm_cpu(0)->x[0]);
     if (ba < 0) { fprintf(stderr, "gunyah: no boot_args in the Mac's RAM: this is not the jump into the kernel\n"); return -1; }
     const uint8_t *b = B->ram + ba;
     uint64_t virt = rd64(b + 8), phys = rd64(b + 16), top = rd64(b + 32), dtva = rd64(b + 96);
@@ -2290,6 +2308,15 @@ int hv_gunyah_run(void) {
         return HV_GUNYAH_NOT_STARTED;
     }
     if (ram_ready() != 0) return HV_GUNYAH_NOT_STARTED;
+    {
+        const char *bp = getenv("HV_GUNYAH_BOOT_PA");
+        boot_pa = bp && *bp ? strtoull(bp, NULL, 16) & ~(BOOT_SIZE - 1) : VMAPPLE_MEM - BOOT_SIZE;
+        if (boot_pa < 0x40000000ull || boot_pa + BOOT_SIZE > VMAPPLE_MEM) {
+            fprintf(stderr, "gunyah: the VM's region at %#llx is not between 1 GB and the Mac's RAM (%#llx)\n",
+                    (unsigned long long)boot_pa, (unsigned long long)VMAPPLE_MEM);
+            return HV_GUNYAH_NOT_STARTED;
+        }
+    }
     if (kpatch() != 0) return HV_GUNYAH_NOT_STARTED;
     int gs = open("/dev/gunyah_share", O_RDWR | O_CLOEXEC);
     if (gs < 0) {
@@ -2318,7 +2345,6 @@ int hv_gunyah_run(void) {
     memcpy(boot + (hv_gunyah_shim_params - hv_gunyah_shim_start), params, sizeof params);
     uint64_t ram_end = VMAPPLE_MEM + B->ram_size;
     uint64_t size_max = (ram_end - BOOT_PA + (256ull << 20) - 1) & ~((256ull << 20) - 1);
-    if (size_max > 0xffffffffull) size_max = 0xfff00000ull; /* one cell: 4 GB less a megabyte at most */
     size_t dtb_len = build_dtb(boot + DTB_OFF, BOOT_SIZE - DTB_OFF, nvcpu, size_max);
     if (!dtb_len) { fprintf(stderr, "gunyah: the VM device tree is too big\n"); return HV_GUNYAH_NOT_STARTED; }
     fprintf(stderr, "gunyah: the VM: its region %#llx (2 MB, lent: shim %zu bytes, tree %zu bytes), up to %#llx for the Mac's "

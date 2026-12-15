@@ -1207,6 +1207,7 @@ static int run_loop(HvCpu *cpu, int one) {
         if (cpu->pc == m->stop_pc || cpu->pc == m->stop_pc2) {
             if (!m->stop_hook) return HV_EXIT_HALT;
             m->stop_hook(cpu);
+            if (cpu->halted) return HV_EXIT_HALT; /* 0.3.133: a hook that stopped the CPUs (Ambrosia's Gunyah hand-over) */
             pending_chain = NULL; /* every call must come back through here */
         }
 

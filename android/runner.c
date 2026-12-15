@@ -861,9 +861,6 @@ int main(int argc, char **argv) {
         if (install_dir) {
             fprintf(stderr, "hengevm: ambrosia: not for installing; installing with the usual boot ROM\n");
             ambrosia = NULL;
-        } else if (gunyah) {
-            fprintf(stderr, "hengevm: ambrosia: needs the JIT engine (Gunyah's hand-over follows iBoot's steps)\n");
-            return 1;
         } else if (access(ambrosia, R_OK) != 0) {
             fprintf(stderr, "hengevm: ambrosia: cannot read %s\n", ambrosia);
             return 1;

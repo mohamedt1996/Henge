@@ -203,7 +203,33 @@ static void on_low(HvCpu *cpu, uint64_t va, int el, uint64_t pa, int rwx) {
                 rwx & 2 ? "w" : "", rwx & 1 ? "x" : "", (unsigned long long)cpu->pc);
 }
 
+/* 0.3.133: Ambrosia (devices/vmapple.c) jumps into the kernel from its own code, below the Mac's RAM: its enter_kernel
+   turns the MMU off there with x19 at the kernel's entry (x0 too), then clears the rest and branches there with x0 at
+   boot_args. Gunyah cannot run Ambrosia's code (no VM memory down there), so CPU 0 stops at the entry itself, before
+   its first instruction: the dispatcher's stop_pc, armed at that MMU-off. */
+static void ambrosia_entry(HvCpu *cpu) {
+    m.stop_pc = ~0ull, m.stop_hook = NULL;
+    if (cpu->index != 0) return;
+    int others = 0;
+    for (int i = 1; i < ncpus; i++) others += !cpus[i].off;
+    fprintf(stderr, "hengevm: gunyah hand-over: CPU 0 at the kernel's entry %#llx (EL%d, MMU %s), x0 %#llx (boot_args)\n",
+            (unsigned long long)cpu->pc, cpu->el, cpu->sctlr_el1 & 1 ? "on" : "off", (unsigned long long)cpu->x[0]);
+    if (cpu->el != 1 || (cpu->sctlr_el1 & 1) || others) {
+        fprintf(stderr, "hengevm: gunyah hand-over: not here (%d other CPUs on): the Mac goes on with Henge's CPUs\n", others);
+        return;
+    }
+    fprintf(stderr, "hengevm: gunyah hand-over: CPU 0 stops here for Gunyah\n");
+    hv_machine_halt(&m, HV_HALT_HANDOVER);
+}
+
 static void on_mmu_off(HvCpu *cpu) {
+    if (cpu->index == 0 && cpu->pc < VMAPPLE_MEM && hv_vmapple_ambrosia()) {
+        uint64_t entry = cpu->x[19] >= VMAPPLE_MEM ? cpu->x[19] : cpu->x[0];
+        fprintf(stderr, "hengevm: gunyah hand-over: Ambrosia turns CPU 0's MMU off at pc %#llx to enter the kernel at %#llx%s\n",
+                (unsigned long long)cpu->pc, (unsigned long long)entry, handover_at ? ": CPU 0 stops there for Gunyah" : "");
+        if (handover_at && entry >= VMAPPLE_MEM) m.stop_hook = ambrosia_entry, m.stop_pc = entry, handover_at = 0;
+        return;
+    }
     if (cpu->index != 0 || cpu->pc < VMAPPLE_MEM) return;
     int n = atomic_fetch_add(&mmu_stage, 1) + 1;
     pthread_mutex_lock(&low_mu);
