@@ -1168,6 +1168,35 @@ static int ram_ready(void) {
             }
             fprintf(stderr, "gunyah:   after collapsing: %llu MB in 2 MB pages\n", (unsigned long long)h);
         }
+    } else if (h < mb) {
+        /* 0.3.139: reserved memory with 4 KB pages in it (0.3.138's run: 3018 MB of 3072 in 2 MB pages as the engine
+           started, 2670 at the hand-over, after a reserve taken while the tablet ran): only those pieces are put into
+           2 MB pages again, once, without dropping caches; the reserve's other pages stay as they are. */
+        put_file("/proc/sys/vm/compact_memory", "1");
+        uint8_t *k2 = calloc(nch ? nch : 1, 1);
+        if (k2) {
+            classify(k2, nch);
+            for (uint64_t c = 0; c < nch; c++) if (!k2[c]) madvise(B->ram + (c << 21), two, 25 /* MADV_COLLAPSE */);
+            classify(k2, nch);
+            h = 0;
+            for (uint64_t c = 0; c < nch; c++) h += k2[c] ? 2 : 0;
+            free(k2);
+            fprintf(stderr, "gunyah:   after collapsing what was in 4 KB pages: %llu MB in 2 MB pages\n", (unsigned long long)h);
+        }
+    }
+    /* 0.3.139: 0.3.138's run stopped (the tablet with it) while sharing the 7th 8 MB piece of 4 KB pages, 402 MB of
+       them in all. Above HV_GUNYAH_MAX_SMALL_MB (48 by default, 6 pieces) the Mac is not handed over: it goes on on
+       Henge's CPUs, and the log says to reserve at boot. */
+    {
+        const char *ms = getenv("HV_GUNYAH_MAX_SMALL_MB");
+        uint64_t most = ms && *ms ? strtoull(ms, NULL, 10) : 48;
+        if (mb - h > most) {
+            fprintf(stderr, "gunyah: %llu MB of the Mac's RAM is in 4 KB pages, more than the %llu MB Gunyah takes safely "
+                            "(0.3.138's tablet stopped at 56 MB of them): not handed over, the Mac goes on on Henge's CPUs. "
+                            "Settings > Gunyah memory: Reserve at boot, restart the tablet, then start the Mac\n",
+                    (unsigned long long)(mb - h), (unsigned long long)most);
+            return -1;
+        }
     }
     /* 0.3.76: what is not in 2 MB pages is shared in 8 MB pieces of 4 KB pages (the tablet took 8 MB of them;
        64 MB in one piece reset it). HV_GUNYAH_MIN_HUGE=percent: refuse below it (default 0). */
