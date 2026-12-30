@@ -71,7 +71,8 @@ typedef struct {
        keeps the threads that answer the Mac's GPU registers off them. */
     uint64_t mac_cores;
     /* 3: what the device is (HV_REIMS_KIND_*), and for RGFX its region (above). 32 bytes, as the pad they took. */
-    uint32_t kind, pad1;
+    uint32_t kind;
+    uint32_t leaf_shift; /* the guest kernel's page, where it is not 16 KiB: 12 (iPadOS on UniXNU); 0: 16 KiB */
     uint64_t region_pa, region_size, region_off;
     HvReimsSlot slot[HV_REIMS_SLOTS];
 } HvReimsHeader;

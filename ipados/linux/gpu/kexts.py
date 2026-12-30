@@ -6,9 +6,14 @@ AppleParavirtIOSurface and AppleParavirtGPUIOGPUFamily, come from cloudOS 27.2 (
 whose IOSurface, IOMobileGraphicsFamily and IOAVFamily have the same class tables as the iPad's. kext-links.json
 says where each pointer out of them goes: to a kernel symbol of UniXNU, or to an address in the iPad's kept kexts.
 
-Two base classes are 8 bytes smaller on the iPad (IOGPU, IOMobileFramebufferLegacy), so inline accesses to their later
-fields move by -8 ("fields"). Everything else is relocation: the segments keep their offset in a 4 KiB page, so only adrp
+Two base classes are 8 bytes smaller on the iPad (IOGPU, IOMobileFramebufferLegacy), so inline accesses to IOGPU's own
+fields and to the framebuffer's last ones move by -8 ("fields"; which move is what the two builds of the two base
+families' own code show). Everything else is relocation: the segments keep their offset in a 4 KiB page, so only adrp
 immediates and chained pointers change.
+
+UniXNU's kernel has 4 KiB pages and the GPU kext counts 16 KiB ones ("pages"): its page tables name 4 KiB pages here
+(tables of 4096 entries still), and each buffer it names to the host by one page number is contiguous memory. The host's
+half is android/gpu/reims/reims_leaf_page.py. The IOSurface kext asks the kernel for its page size.
 
 SOURCE is the decompressed kernelcache, fetched from Apple at build time (gpu/fetch.py). Runs after fileset-add-kexts.py.
 """
@@ -54,8 +59,9 @@ def refield(word, old, new, at):
     return word & ~(0xfff << 10) | (new >> size) << 10
 
 
-def port(add, out, Image, source, targets, fields):
-    """The two kexts of SOURCE into the collection OUT. TARGETS: address outside the kexts there -> address in OUT."""
+def port(add, out, Image, source, targets, fields, words):
+    """The two kexts of SOURCE into the collection OUT. TARGETS: address outside the kexts there -> address in OUT. WORDS:
+    address there -> (instruction, its replacement)."""
     root = Image(source)
     images = {name: Image(source, root.entries[name][1]) for name in KEXTS}
     places = []                                         # (old va, end, new va)
@@ -91,10 +97,15 @@ def port(add, out, Image, source, targets, fields):
                         struct.pack_into('<I', blob, i, adrp(word, va, place(va), page))
                     elif va in fields:
                         struct.pack_into('<I', blob, i, refield(word, *fields.pop(va), va))
+                    elif va in words:
+                        old, new = words.pop(va)
+                        if word != old:
+                            raise SystemExit(f'{va:#x}: {word:#010x}, not {old:#010x}')
+                        struct.pack_into('<I', blob, i, new)
             at = out.offset(place(s['va']), len(blob))
             out.data[at:at + len(blob)] = blob
-    if fields:
-        raise SystemExit(f'field accesses in neither kext: {[hex(f) for f in fields]}')
+    if fields or words:
+        raise SystemExit(f'patches in neither kext: {[hex(f) for f in (*fields, *words)]}')
 
     sites = []
     for site, (target, auth, key, diversity, address_diversity) in root.fixups().items():
@@ -209,9 +220,10 @@ def main():
             raise SystemExit(f'{address}: in no kept kext of the collection')
         targets[int(at, 16)] = target
 
-    count = port(add, out, Image, source, targets, {int(at, 16): (old, new) for at, old, new in links['fields']})
+    count = port(add, out, Image, source, targets, {int(at, 16): (old, new) for at, old, new in links['fields']},
+                 {int(at, 16): (int(old, 16), int(new, 16)) for at, old, new, _ in links['pages']})
     args.output.write_bytes(bytes(out.data))
-    print(f'{count} pointers, {len(links["fields"])} field accesses moved')
+    print(f'{count} pointers, {len(links["fields"])} field accesses moved, {len(links["pages"])} page patches')
 
 
 if __name__ == '__main__':

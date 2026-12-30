@@ -981,6 +981,9 @@ static int bring_up(Host *h) {
         }
     }
     if (!h->vulkan[0]) hlog("reims: Vulkan driver: the system's (libvulkan.so)");
+    /* The guest kernel's page (reims_leaf_page.py): 4 KiB for the iPadOS machine. */
+    if (h->h->leaf_shift == 12) setenv("HENGE_REIMS_LEAF_SHIFT", "12", 1);
+    else unsetenv("HENGE_REIMS_LEAF_SHIFT");
     set_stage("rvg_device_create (Vulkan device, guest memory map)");
     RvgStatus st = rvg_device_create(&dc, &h->dev);
     if (st != RVG_OK && h->vulkan[0]) {

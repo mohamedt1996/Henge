@@ -306,6 +306,7 @@ static void *irq_thread(void *arg) {
 
 /* The link file (HV_GPU_REIMS) and its header, filled and published, and the app waited for: the header, or NULL (the
    reason logged) for the GPU the engine has itself. `rgfx` names today's runtime's device and its region. */
+static uint32_t leaf_shift; /* the guest kernel's page (HvReimsHeader): set before link_make, 0 for 16 KiB */
 static HvReimsHeader *link_make(uint64_t ram_pa, uint64_t ram_size, const char *path, uint32_t kind, uint64_t region_pa, uint64_t region_size,
                                 uint64_t region_off) {
     const char *file = getenv("HV_RAM_FILE");
@@ -334,6 +335,7 @@ static HvReimsHeader *link_make(uint64_t ram_pa, uint64_t ram_size, const char *
     h->kind = kind;
     h->region_pa = region_pa, h->region_size = region_size, h->region_off = region_off;
     h->ram_pa = ram_pa, h->ram_size = ram_size;
+    h->leaf_shift = leaf_shift;
     snprintf(h->ram_file, sizeof h->ram_file, "%s", file);
     {   /* The Mac's RAM in memory (HV_RAM_MEMFD): its name, /proc/<engine>/fd/<n>, is one Android lets no app
            open, so the app is handed the descriptor over a socket and the header names the socket ('@...').
@@ -419,6 +421,7 @@ int hv_reims_board_create(uint64_t ram_pa, uint64_t ram_size, int fd, void (*rai
     setenv("HV_RAM_FILE", text, 1);
     snprintf(text, sizeof text, "%d", fd);
     setenv("HV_RAM_FD", text, 1);
+    leaf_shift = 12;    /* UniXNU runs iPadOS on 4 KiB pages (ipados/linux/gpu/kexts.py, reims_leaf_page.py) */
     HvReimsHeader *h = link_make(ram_pa, ram_size, path, HV_REIMS_KIND_PVG, 0, 0, 0);
     if (!h) return 0;
     R = (Reims){.h = h, .raise = raise};

@@ -235,6 +235,8 @@ def main() -> None:
     # reims-vgpu: what this device lacks is an error the guest sees (Metal's NSError, nil), not the
     # app's death (reims_lenient.py).
     subprocess.run([sys.executable, '-I', str(HERE / 'reims_lenient.py'), str(reims)], check=True)
+    # The iPadOS machine's kernel has 4 KiB pages: a task's leaf pages are a setting (reims_leaf_page.py).
+    subprocess.run([sys.executable, '-I', str(HERE / 'reims_leaf_page.py'), str(reims)], check=True)
     # Why a view of guest pages is refused (the ring, the root page), said at warn level (reims_view_why.py).
     subprocess.run([sys.executable, '-I', str(HERE / 'reims_view_why.py'), str(reims)], check=True)
     # Why a no-copy buffer over a GPU task's pages is refused: the hole, said (reims_hole_why.py).

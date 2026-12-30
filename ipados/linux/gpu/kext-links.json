@@ -1,5 +1,5 @@
 {
- "_comment": "Links of the two GPU kexts of cloudOS 27.2 (24B115, kernelcache.research.vresearch101) into the iPadOS 27.0.1 24A446 collection: kernel: address there -> UniXNU symbol; apple: address there -> address in the original 24A446 kernelcache; fields: load/store or movz sites whose immediate is 8 lower on the iPad. See kexts.py.",
+ "_comment": "Links of the two GPU kexts of cloudOS 27.2 (24B115, kernelcache.research.vresearch101) into the iPadOS 27.0.1 24A446 collection: kernel: address there -> UniXNU symbol; apple: address there -> address in the original 24A446 kernelcache; fields: load/store or movz sites whose immediate is 8 lower on the iPad. pages: [address, instruction, its replacement, both as text]: the kext's 16 KiB pages on UniXNU's 4 KiB kernel. See kexts.py.",
  "source_sha256": "96d359062522e3d625fdb149583a039e53854bd52da7c279533f31c3e9390f6c",
  "ipad_sha256": "38e6d9fa5f789b8228f4617ef4c6d2a3fd8ab564abdc9b62920f1db53fc1780a",
  "kernel": {
@@ -741,31 +741,6 @@
    320
   ],
   [
-   "0xfffffe0007f66c08",
-   7152,
-   7144
-  ],
-  [
-   "0xfffffe0007f6703c",
-   6984,
-   6976
-  ],
-  [
-   "0xfffffe0007f672f8",
-   7152,
-   7144
-  ],
-  [
-   "0xfffffe0007f67300",
-   7156,
-   7148
-  ],
-  [
-   "0xfffffe0007f67330",
-   7156,
-   7148
-  ],
-  [
    "0xfffffe0007f67d50",
    536,
    528
@@ -776,49 +751,9 @@
    530
   ],
   [
-   "0xfffffe0007f6b9a8",
-   6984,
-   6976
-  ],
-  [
-   "0xfffffe0007f6ba68",
-   7180,
-   7172
-  ],
-  [
-   "0xfffffe0007f6bbcc",
-   7040,
-   7032
-  ],
-  [
-   "0xfffffe0007f6c088",
-   6720,
-   6712
-  ],
-  [
    "0xfffffe0007f6c0e8",
    7642,
    7634
-  ],
-  [
-   "0xfffffe0007f6c1b8",
-   6984,
-   6976
-  ],
-  [
-   "0xfffffe0007f6c304",
-   6984,
-   6976
-  ],
-  [
-   "0xfffffe0007f6c458",
-   6984,
-   6976
-  ],
-  [
-   "0xfffffe0007f6c544",
-   6984,
-   6976
   ],
   [
    "0xfffffe0007f6ce68",
@@ -851,66 +786,6 @@
    336
   ],
   [
-   "0xfffffe0007f6dc28",
-   7184,
-   7176
-  ],
-  [
-   "0xfffffe0007f6dc30",
-   7180,
-   7172
-  ],
-  [
-   "0xfffffe0007f6dd60",
-   6720,
-   6712
-  ],
-  [
-   "0xfffffe0007f6dd80",
-   6720,
-   6712
-  ],
-  [
-   "0xfffffe0007f6ddfc",
-   6720,
-   6712
-  ],
-  [
-   "0xfffffe0007f6de20",
-   6728,
-   6720
-  ],
-  [
-   "0xfffffe0007f6dee0",
-   6728,
-   6720
-  ],
-  [
-   "0xfffffe0007f6df48",
-   6728,
-   6720
-  ],
-  [
-   "0xfffffe0007f6df4c",
-   6720,
-   6712
-  ],
-  [
-   "0xfffffe0007f6df5c",
-   6720,
-   6712
-  ],
-  [
-   "0xfffffe0007f6dfa4",
-   6736,
-   6728
-  ],
-  [
-   "0xfffffe0007f6dfac",
-   6720,
-   6712
-  ],
-  [
    "0xfffffe0007f6e188",
    328,
    320
@@ -919,26 +794,6 @@
    "0xfffffe0007f6e19c",
    328,
    320
-  ],
-  [
-   "0xfffffe0007f6e7ac",
-   7152,
-   7144
-  ],
-  [
-   "0xfffffe0007f6e7b8",
-   7156,
-   7148
-  ],
-  [
-   "0xfffffe0007f6e7c8",
-   7152,
-   7144
-  ],
-  [
-   "0xfffffe0007f6e7d4",
-   7156,
-   7148
   ],
   [
    "0xfffffe0007f6f63c",
@@ -984,6 +839,363 @@
    "0xfffffe0007f727f0",
    328,
    320
+  ],
+  [
+   "0xfffffe0007f73db4",
+   352,
+   344
+  ],
+  [
+   "0xfffffe0007f73dec",
+   352,
+   344
+  ],
+  [
+   "0xfffffe0007f73e28",
+   352,
+   344
+  ],
+  [
+   "0xfffffe0007f73e60",
+   352,
+   344
+  ],
+  [
+   "0xfffffe0007f73ea8",
+   352,
+   344
+  ],
+  [
+   "0xfffffe0007f73ef0",
+   352,
+   344
+  ],
+  [
+   "0xfffffe0007f73f70",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7473c",
+   280,
+   272
+  ],
+  [
+   "0xfffffe0007f74740",
+   748,
+   740
+  ],
+  [
+   "0xfffffe0007f74eec",
+   520,
+   512
+  ],
+  [
+   "0xfffffe0007f74efc",
+   256,
+   248
+  ],
+  [
+   "0xfffffe0007f74f20",
+   256,
+   248
+  ],
+  [
+   "0xfffffe0007f76c28",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f76f8c",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f76fac",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f77a7c",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f77a98",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f77ea4",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f78170",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7818c",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f78b10",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f78bb0",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7ae08",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7ceb4",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7cec4",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7d020",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7d030",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7d048",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7d210",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7d234",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7ef0c",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7ef30",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7f648",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f7f66c",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f800fc",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f80254",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f80e80",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f814d0",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f81db0",
+   511,
+   503
+  ],
+  [
+   "0xfffffe0007f81e88",
+   511,
+   503
+  ],
+  [
+   "0xfffffe0007f81fc8",
+   511,
+   503
+  ],
+  [
+   "0xfffffe0007f82828",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f82e54",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f8312c",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f832c4",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f83300",
+   328,
+   320
+  ],
+  [
+   "0xfffffe0007f83338",
+   328,
+   320
+  ]
+ ],
+ "pages": [
+  [
+   "0xfffffe0007f7991c",
+   "0x52880009",
+   "0x52820009",
+   "mov w9, #0x4000 -> mov w9, #0x1000"
+  ],
+  [
+   "0xfffffe0007f79944",
+   "0xd34efc00",
+   "0xd34cfc00",
+   "lsr x0, x0, #14 -> lsr x0, x0, #12"
+  ],
+  [
+   "0xfffffe0007f79a2c",
+   "0xf140105f",
+   "0xf140045f",
+   "cmp x2, #4, lsl #12 -> cmp x2, #1, lsl #12"
+  ],
+  [
+   "0xfffffe0007f79a44",
+   "0xd34efc59",
+   "0xd34cfc59",
+   "lsr x25, x2, #14 -> lsr x25, x2, #12"
+  ],
+  [
+   "0xfffffe0007f79a48",
+   "0xd34efc3a",
+   "0xd34cfc3a",
+   "lsr x26, x1, #14 -> lsr x26, x1, #12"
+  ],
+  [
+   "0xfffffe0007f79ae4",
+   "0xd36efc08",
+   "0xd36cfc08",
+   "lsr x8, x0, #46 -> lsr x8, x0, #44"
+  ],
+  [
+   "0xfffffe0007f79aec",
+   "0xd34efc02",
+   "0xd34cfc02",
+   "lsr x2, x0, #14 -> lsr x2, x0, #12"
+  ],
+  [
+   "0xfffffe0007f79bf4",
+   "0xf140105f",
+   "0xf140045f",
+   "cmp x2, #4, lsl #12 -> cmp x2, #1, lsl #12"
+  ],
+  [
+   "0xfffffe0007f79c04",
+   "0xd34efc59",
+   "0xd34cfc59",
+   "lsr x25, x2, #14 -> lsr x25, x2, #12"
+  ],
+  [
+   "0xfffffe0007f79c08",
+   "0xd34efc3a",
+   "0xd34cfc3a",
+   "lsr x26, x1, #14 -> lsr x26, x1, #12"
+  ],
+  [
+   "0xfffffe0007f7a4ac",
+   "0xd34efc02",
+   "0xd34cfc02",
+   "lsr x2, x0, #14 -> lsr x2, x0, #12"
+  ],
+  [
+   "0xfffffe0007f7a694",
+   "0x91401009",
+   "0x91400409",
+   "add x9, x0, #4, lsl #12 -> add x9, x0, #1, lsl #12"
+  ],
+  [
+   "0xfffffe0007f7a698",
+   "0xd1401108",
+   "0xd1400508",
+   "sub x8, x8, #4, lsl #12 -> sub x8, x8, #1, lsl #12"
+  ],
+  [
+   "0xfffffe0007f79e2c",
+   "0x52800441",
+   "0x52800241",
+   "mov w1, #0x22 -> mov w1, #0x12"
+  ],
+  [
+   "0xfffffe0007f66ccc",
+   "0x52810000",
+   "0x52810200",
+   "mov w0, #0x800 -> mov w0, #0x810"
+  ],
+  [
+   "0xfffffe0007f703d4",
+   "0x52810040",
+   "0x52810240",
+   "mov w0, #0x802 -> mov w0, #0x812"
+  ],
+  [
+   "0xfffffe0007f7064c",
+   "0xf2e47390",
+   "0x91401300",
+   "movk x16, #0x239c, lsl #48 -> add x0, x24, #4, lsl #12"
+  ],
+  [
+   "0xfffffe0007f70650",
+   "0xd73f0910",
+   "0x8b1a0000",
+   "blraa x8, x16 -> add x0, x0, x26"
+  ],
+  [
+   "0xfffffe0007f7bc9c",
+   "0xf9400101",
+   "0x52880001",
+   "ldr x1, [x8] -> mov w1, #0x4000"
+  ],
+  [
+   "0xfffffe0007f7bca0",
+   "0x52810060",
+   "0x52810260",
+   "mov w0, #0x803 -> mov w0, #0x813"
   ]
  ]
 }
