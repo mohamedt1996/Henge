@@ -21,3 +21,7 @@ if os.environ.get('NOSIG'):
     wr(BY['_cs_native4k_prepare'],0xd503245f,0x52800000,0xd65f03c0)
     wr(BY['_cs_validate_hash'],0xd503245f,0xd2820008,0xf9000088,0xb90000bf,0x52800020,0xd65f03c0)
     print('signature hashing off')
+if os.environ.get('KEEPLS'):
+    # The kernel drops LaunchServices' database at each boot; a saved store keeps its own, so the lock screen comes sooner.
+    wr(BY['_native_ls_store_names'],0xd503245f,0x52800040,0xd65f03c0)
+    print('LaunchServices database kept')

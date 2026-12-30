@@ -13,6 +13,7 @@ stored here or in a release.
 | `DarwinBoot.patch` | makes `/arm-io/gfx` and `/arm-io/iosurface-mapper` from the VM's device tree |
 | `UniXNU-droidvm.patch` | the firmware framebuffer's display stands back when the VM has a GPU |
 | `plugin/` | the Metal shader compiler plugin, which Apple ships only inside cloudOS's shared cache; built here with any clang and ld64.lld |
+| `wallpaper.py` | iPadOS's default wallpaper with PNG images: its own are HEIC, and the VM has no HEVC decoder, so it stayed black |
 | `addon.py` | packs the Metal driver and the plugin for `unixnu build payload --gpu-addon`, and their CDHashes for the trust cache |
 
 The host half is `host/droidvm.c` (the windows at 0x30200000, two doorbells) and `android/pvg_reims.c`; the GPU itself is
@@ -24,7 +25,8 @@ reims-vgpu in the app (`android/gpu/REIMS.md`), as for macOS. `--gpu reims` turn
    In `ipados27/board.toml`: `sheng-gpu-addon=1` (it shows the packed files in /System/Library/Extensions).
 2. Build the kernel and its kexts (`../README.md`), then
    `kexts.py --scripts … --tree … --fileset kernel.macho --native … --record kernel.json --source DIR/kernelcache --output …`.
-3. `plugin/build.py PLUGIN.dylib`, `addon.py --bundle DIR/AppleParavirtGPUMetalIOGPUFamily.bundle --plugin PLUGIN.dylib …`.
+3. `plugin/build.py PLUGIN.dylib`, `7z x -oROOT os.img 'Library/Wallpaper/*'`, `wallpaper.py ROOT WALLPAPER`,
+   `addon.py --bundle DIR/AppleParavirtGPUMetalIOGPUFamily.bundle --plugin PLUGIN.dylib --wallpaper WALLPAPER …`.
 4. `build-droidvm-trust.py --owner TRUST.json`, then the payload with `--gpu-addon ADDON.bin`.
 
 ## What changes in Apple's driver
