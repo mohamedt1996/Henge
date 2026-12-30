@@ -65,7 +65,7 @@ static void gpu(void) {
     CHECK(gcmd(0x100, "", 0, 4096) == 0x1101);
     uint32_t m[6];
     memcpy(m, an + 24, sizeof m);
-    CHECK(m[2] == 1032 && m[3] == 1376 && m[4] == 1);
+    CHECK(m[2] == 2048 && m[3] == 2732 && m[4] == 1);
     CHECK(gcmd(0x10a, (uint32_t[2]){0, 0}, 8, 4096) == 0x1104);
     uint8_t *t = an + 32 + 54, sum = 0;
     for (int i = 0; i < 128; i++) sum += an[32 + i];

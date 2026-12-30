@@ -212,7 +212,7 @@ static void usage(void) {
     fprintf(stderr,
             "usage (both forms also take --engine jit|gunyah): hengevm-android --install FOLDER [--release 15.6.1] [--ipsw FILE] [--disk-gb 64] [--rom FILE] [--cache DIR] [--ram MB] [--cpus N]\n"
             "   or: hengevm-android --mac FOLDER (exported from Henge on iOS) [options]\n"
-            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (1032x1376)] [--gpu none|reims] [--vnc PORT (5900)]\n"
+            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (2048x2732)] [--gpu none|reims] [--vnc PORT (5900)]\n"
             "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
             "   or: hengevm-android --machine ipados --install-ipados FOLDER   (os.img and systemos.img from Apple's restore image)\n"
             "   or: hengevm-android --machine ipados --build-ipados-data FOLDER --data-uuid UUID [--seed-gb N (2)]\n"
@@ -846,7 +846,7 @@ static int run_ipados(int argc, char **argv) {
         setenv("HV_RAM_FD_RELABEL", "1", 1);
         snprintf(path, sizeof path, "%s/gpu.reims", c.dir);
         setenv("HV_GPU_REIMS", path, 0);
-        snprintf(mode, sizeof mode, "%dx%d", c.screen_w ? c.screen_w : 1032, c.screen_h ? c.screen_h : 1376);
+        snprintf(mode, sizeof mode, "%dx%d", c.screen_w ? c.screen_w : 2048, c.screen_h ? c.screen_h : 2732);
         setenv("HV_REIMS_MODE", mode, 0);
         c.gpu_create = hv_reims_board_create, c.gpu_mmio = hv_reims_board_mmio;
     } else if (strcmp(gpu, "none")) usage();

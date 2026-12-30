@@ -230,7 +230,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/edk2-gunyah-out
-          key: edk2-gunyah-90c4d52c7d11485318bbb4fb9291a15ea1550ab2
+          key: edk2-gunyah-90c4d52c7d11485318bbb4fb9291a15ea1550ab2-native-res
 
       - name: "iPadOS machine firmware (edk2-gunyah, from source)"
         continue-on-error: true
@@ -240,6 +240,9 @@ jobs:
             sudo apt-get install -y -q acpica-tools uuid-dev
             git clone -q https://github.com/Droid-VM/edk2-gunyah ~/edk2-gunyah
             git -C ~/edk2-gunyah checkout -q 90c4d52c7d11485318bbb4fb9291a15ea1550ab2
+            # Take the screen's own size: as committed the firmware always uses 1280x800, and iPadOS keeps its mode.
+            sed -i 's/PcdVideoResolutionSource|2/PcdVideoResolutionSource|0/' ~/edk2-gunyah/GunyahPkg/GunyahKernel.dsc
+            grep -q 'PcdVideoResolutionSource|0' ~/edk2-gunyah/GunyahPkg/GunyahKernel.dsc
             (cd ~/edk2-gunyah && ./build.sh > ~/edk2-gunyah.log 2>&1) || { tail -40 ~/edk2-gunyah.log; exit 1; }
             mkdir -p ~/edk2-gunyah-out
             cp ~/edk2-gunyah/edk2-gunyah.fd ~/edk2-gunyah/LICENSE ~/edk2-gunyah-out/
@@ -248,7 +251,7 @@ jobs:
           mkdir -p "$d"
           cp ~/edk2-gunyah-out/edk2-gunyah.fd "$d/edk2-gunyah.fd"
           { echo "edk2-gunyah.fd: built from https://github.com/Droid-VM/edk2-gunyah"
-            echo "commit 90c4d52c7d11485318bbb4fb9291a15ea1550ab2 (./build.sh), licence below."
+            echo "commit 90c4d52c7d11485318bbb4fb9291a15ea1550ab2 with PcdVideoResolutionSource|0 (./build.sh), licence below."
             echo; cat ~/edk2-gunyah-out/LICENSE; } > "$d/edk2-gunyah.LICENSE.txt"
           ls -la "$d"
 

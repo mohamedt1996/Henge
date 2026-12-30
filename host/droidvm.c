@@ -406,7 +406,7 @@ static uint64_t res_bytes;
 static pthread_mutex_t disp_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gpu_kick = PTHREAD_COND_INITIALIZER, gpu_idle = PTHREAD_COND_INITIALIZER;
 static int gpu_busy, gpu_reset_req;
-static uint32_t screen_w = 1032, screen_h = 1376;
+static uint32_t screen_w = 2048, screen_h = 2732;
 static uint32_t front_id, front_x, front_y, front_w, front_h; /* scanout 0: a rectangle of a resource (front_id 0: none) */
 static uint64_t front_gen;
 

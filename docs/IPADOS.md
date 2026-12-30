@@ -66,7 +66,7 @@ pseudo-unprotected VM, so the payload boots unchanged:
 - Devices answered from MMIO exits: four 16550 COM ports and a PL011 (console, to the log), a PL031
   clock, ten virtio-mmio windows (SPI 7..16). Slots 0-3: `os.img`, `systemos.img`, the Data store
   (the first writable disk, which DarwinBoot names the Data store), the payload disk. Slot 4: the screen (virtio-gpu, 2D
-  commands only, 1032x1376 unless `--screen WxH`). Slots 5 and 6: a touch screen and a keyboard (virtio-input).
+  commands only, 2048x2732 unless `--screen WxH`). Slots 5 and 6: a touch screen and a keyboard (virtio-input).
 - The screen is served on 127.0.0.1:5900 as the Mac's is (android/vnc.c), so the app's own screen shows it and sends its
   fingers. `tests/test_droidvm.c` drives these devices through their registers as the board's drivers do.
 - DarwinBoot `--dynamic` builds the Apple device tree from these at boot.
