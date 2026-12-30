@@ -1,8 +1,14 @@
 diff --git a/ipados27/board.toml b/ipados27/board.toml
-index 15f26b2..2f498ec 100644
+index 15f26b2..08a9113 100644
 --- a/ipados27/board.toml
 +++ b/ipados27/board.toml
-@@ -141,13 +141,13 @@ kernel_args = [
+@@ -138,16 +138,19 @@ kernel_args = [
+   # 2048x2732, the 12.9-inch iPad's 1024x1366 points. At one pixel per point (1024x1366) SpringBoard saw 512x683 points and laid the
+   # home screen out as an iPad mini's.
+   "offline-legacy-unit-scale=2",
++  # Henge: no stackshots (KF_STACKSHOT_OVRD). ReportCrash takes one for each program a watchdog ends, and after some of them the
++  # kernel panics: not_in_kdp stays 0 and the next assert on it fails (vm_map.c, pmap.c). Only hang reports are lost.
++  "validation_disables=0x10",
    # The display's refresh rate, 120 Hz as the VM's display runs (the EDID cannot carry 2048x2732 above 110 Hz), and CoreAnimation
    # rendering a frame ahead (CA_FORCE_TRIPLE_BUFFERED_LATENCY, set by the Metal plugin in the render server): as the macOS board's
    # DroidVMDisplay and WindowServer take them (Droid-VM/macOS-DroidVM droidvm-display-hz, ca-triple-buffer).
@@ -20,7 +26,7 @@ index 15f26b2..2f498ec 100644
    "offline-legacy-pm=1",
    "offline-legacy-validate=1",
    "offline-legacy-transfer=1",
-@@ -166,12 +166,12 @@ kernel_args = [
+@@ -166,12 +169,12 @@ kernel_args = [
    "droidvm-monitor=1000",
    # Metal's 3D through the virtio GPU's DRM context (drm2kgsl on the host), and the AGXAccelerator for Metal's discovery, as the
    # iPadOS 17 kernel's built-in arguments (package/DroidVMBootArgs.c).
