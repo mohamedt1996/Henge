@@ -1,0 +1,132 @@
+diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
+index db3af6e..075db70 100644
+--- a/scripts/build-adreno740-accelerator.py
++++ b/scripts/build-adreno740-accelerator.py
+@@ -114,7 +114,8 @@ else:
+     asm.write_text(''.join(f'.globl {n}\n.set {n}, {a:#x}\n' for n, a in sorted(bindings.items()) if n in undefined))
+ run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
+ 
+-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++llvm = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++       else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+ late = OUT / 'NativeAdrenoAccelerator.late.o'
+ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+      '--globalize-symbol=__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp', obj, late])
+diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
+index efef7a6..2f6565e 100755
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -9,6 +9,7 @@
+ Each rewrite checks whether it is still needed, so both modes can run on every build.
+ """
+ from pathlib import Path
++import os
+ import shutil
+ import subprocess
+ import sys
+@@ -120,7 +121,10 @@ def build_cc_kext():
+     objects.mkdir(parents=True, exist_ok=True)
+     out.parent.mkdir(parents=True, exist_ok=True)
+     for name in PROFILE_SOURCES:
+-        subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-arch', 'arm64', '-isysroot', FAKEROOT,
++        # The kernel's own architecture and deployment (UNIXNU_XNU_ARCH, UNIXNU_IOS_VERSION from the profiles): ld skips an
++        # archive of another architecture, which leaves OSKext's profile calls undefined on arm64e.
++        arch, ios = os.environ.get('UNIXNU_XNU_ARCH', 'arm64'), os.environ.get('UNIXNU_IOS_VERSION', '17.0')
++        subprocess.run(['xcrun', 'clang', '-target', f'{arch}-apple-ios{ios}', '-arch', arch, '-isysroot', FAKEROOT,
+                         '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
+                         '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
+                         '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
+@@ -136,5 +140,10 @@ if __name__ == '__main__':
+         rewrite_sources()
+     elif mode == 'libs':
+         build_cc_kext()
++        # The SDK's Kernel.framework carries TargetConditionals.h too; kext builds that take only its headers (-idirafter
++        # Kernel.framework/Versions/A/Headers, as the board's HID build does) need it there.
++        headers = FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
++        if headers.is_dir():
++            shutil.copyfile(HERE / 'TargetConditionals.h', headers / 'TargetConditionals.h')
+     else:
+         sys.exit('usage: prepare-xnu.py source|libs')
+diff --git a/scripts/unixnu/ipsw.py b/scripts/unixnu/ipsw.py
+index ab7e2f9..a612994 100644
+--- a/scripts/unixnu/ipsw.py
++++ b/scripts/unixnu/ipsw.py
+@@ -9,6 +9,8 @@ chip_id, board_id, and the components the steps use.
+ """
+ import hashlib
+ import io
++import os
++import sys
+ import json
+ import platform
+ import plistlib
+@@ -192,7 +194,7 @@ def decrypt_aea(path):
+                 and data.get('size') == out.stat().st_size:
+             return out
+     if platform.system() != 'Darwin':
+-        raise Error(f'{path.name} is AEA encrypted; decrypting it needs macOS /usr/bin/aea')
++        return _decrypt_aea_linux(path, out, record)
+     tool('aea', 'macOS /usr/bin/aea decrypts AEA disk images')
+     ipsw = tool('ipsw', 'the ipsw tool fetches the AEA key (brew install blacktop/tap/ipsw)')
+     log(f'ipsw: fetching the AEA key of {path.name}')
+@@ -214,6 +216,34 @@ def decrypt_aea(path):
+     return out
+ 
+ 
++def _decrypt_aea_linux(path, out, record):
++    """Linux: scripts/linux/aea_decrypt.py, with the private key from the archive's own fcs-key-url (kept in memory and a
++    0600 temporary file only while it runs)."""
++    import tempfile
++    helper = Path(__file__).resolve().parents[1] / 'linux/aea_decrypt.py'
++    info = subprocess.run([sys.executable, '-I', str(helper), 'info', str(path)], capture_output=True, text=True, check=True).stdout
++    urls = [line.split(' ', 1)[1] for line in info.splitlines() if line.startswith('com.apple.wkms.fcs-key-url ')]
++    if len(urls) != 1 or not urls[0].startswith('https://wkms-public.apple.com/'):
++        raise Error(f'{path.name}: no Apple fcs-key-url in its header')
++    log(f'ipsw: fetching the AEA key of {path.name}')
++    with urllib.request.urlopen(urls[0], timeout=60) as response:
++        pem = response.read()
++    partial = out.with_suffix(out.suffix + '.partial')
++    with tempfile.NamedTemporaryFile(suffix='.pem') as key:
++        os.chmod(key.name, 0o600)
++        key.write(pem)
++        key.flush()
++        log(f'ipsw: decrypting {path.name}')
++        result = subprocess.run([sys.executable, '-I', str(helper), 'decrypt', str(path), str(out), '--pem', key.name])
++    if result.returncode:
++        partial.unlink(missing_ok=True)
++        raise Error(f'decrypting {path.name} failed')
++    source = json.loads(path.with_suffix(path.suffix + '.json').read_text())
++    record.write_text(json.dumps({'member': source.get('member'), 'aea_sha256': source.get('sha256'),
++                                  'size': out.stat().st_size, 'sha256': sha256_file(out)}, indent=2) + '\n')
++    return out
++
++
+ def _der(data, at):
+     tag, length = data[at], data[at + 1]
+     at += 2
+diff --git a/scripts/unixnu/kernel.py b/scripts/unixnu/kernel.py
+index 353d1ea..3964f90 100644
+--- a/scripts/unixnu/kernel.py
++++ b/scripts/unixnu/kernel.py
+@@ -105,7 +105,20 @@ def linux_env(ctx):
+             'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+             'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
+             'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',
+-            'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global'}
++            'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global',
++            **arm64e_overrides(ctx)}
++
++
++def arm64e_overrides(ctx):
++    """An arm64e profile targets arm64e iOS with what Apple clang predefines for it (the clang shim's defaults)."""
++    roots = getattr(ctx, 'profile_roots', None)
++    if not roots or load_toml(roots['arch'] / 'profile.toml').get('arch', {}).get('name') != 'arm64e':
++        return {}
++    version = load_toml(roots['os'] / 'profile.toml').get('os', {}).get('ios_version', '17.0') if 'os' in roots else '17.0'
++    return {'DARWIN_TRIPLE': f'arm64e-apple-ios{version}',
++            'CROSS_EXTRA_FLAGS': '-fptrauth-function-pointer-type-discrimination -mllvm -disable-atexit-based-global-dtor-lowering '
++                                 '-D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1 '
++                                 '-mcpu=apple-a12+dit'}
+ 
+ 
+ def archive_plan(ctx):

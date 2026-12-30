@@ -1,0 +1,3 @@
+#!/bin/bash
+# xcode-select stand-in: -p prints a Developer directory whose iPhoneOS SDK is the stand-in SDK.
+case "$1" in -p|--print-path) echo /home/user/stubdev ;; *) echo "xcode-select (Linux stand-in): only -p" >&2; exit 1 ;; esac

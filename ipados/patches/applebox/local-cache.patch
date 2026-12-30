@@ -1,0 +1,14 @@
+diff --git a/build.py b/build.py
+index ae59409..54917a7 100644
+--- a/build.py
++++ b/build.py
+@@ -41,6 +41,9 @@ ALIASES = {'[': 'test'}
+ 
+ def fetch(work, url, tag, sha):
+     tarball = work / f'{tag}.tar.gz'
++    cached = Path('/home/user/cache') / tarball.name  # local: byte-identical rebuild of the GitHub tag tarball
++    if not tarball.is_file() and cached.is_file():
++        shutil.copyfile(cached, tarball)
+     if not tarball.is_file():
+         urllib.request.urlretrieve(url, tarball)
+     digest = hashlib.sha256(tarball.read_bytes()).hexdigest()

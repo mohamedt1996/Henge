@@ -229,7 +229,7 @@ int hv_fetch_boot_rom(const char *path) {
 
 /* ---- the restore image: resumable, with progress ---- */
 
-typedef struct { FILE *f; curl_off_t base, mark; time_t last, mark_t; double rate; } Dl;
+typedef struct { FILE *f; curl_off_t base, mark; time_t last, mark_t; double rate; const char *label; } Dl;
 
 static size_t to_file(char *d, size_t sz, size_t n, void *u) { return fwrite(d, sz, n, ((Dl *)u)->f) * sz; }
 
@@ -246,7 +246,7 @@ static int dl_progress(void *u, curl_off_t total, curl_off_t now, curl_off_t ut,
             dl->rate = dl->rate ? dl->rate * 0.6 + r * 0.4 : r;
             dl->mark_t = t, dl->mark = now;
         }
-        fprintf(stderr, "\rhenge: downloading macOS %.1f / %.1f GB (%.0f%%) %.1f MB/s   ", at / 1e9, all / 1e9, 100 * at / all,
+        fprintf(stderr, "\rhenge: downloading %s %.1f / %.1f GB (%.0f%%) %.1f MB/s   ", dl->label, at / 1e9, all / 1e9, 100 * at / all,
                 dl->rate / 1e6);
     }
     return 0;
@@ -267,6 +267,7 @@ struct Par {
     uint8_t *active;
     time_t *retry_at;
     int failed; /* the server refused the range: fall back */
+    uint64_t base; /* where the wanted bytes start in the remote file */
 };
 
 static uint64_t chunk_len(const Par *p, uint32_t i) {
@@ -307,7 +308,8 @@ static void slot_start(CURLM *m, Slot *s, const char *url, int chunk) {
     s->pos = (off_t)((uint64_t)chunk * CHUNK + p->done[chunk]);
     s->end = (off_t)((uint64_t)chunk * CHUNK + chunk_len(p, (uint32_t)chunk));
     char range[64];
-    snprintf(range, sizeof range, "%lld-%lld", (long long)s->pos, (long long)s->end - 1);
+    snprintf(range, sizeof range, "%llu-%llu", (unsigned long long)(p->base + (uint64_t)s->pos),
+             (unsigned long long)(p->base + (uint64_t)s->end - 1));
     s->e = curl_easy_init();
     curl_easy_setopt(s->e, CURLOPT_URL, url);
     curl_easy_setopt(s->e, CURLOPT_FOLLOWLOCATION, 1L);
@@ -358,20 +360,30 @@ static uint64_t probe(const char *url, char *final, size_t cap) {
     return 0;
 }
 
-/* 1 done, 0 not possible here (use one connection), -1 failed. */
-static int download_parallel(const char *url, const char *path, const char *part) {
+/* 1 done, 0 not possible here (use one connection), -1 failed. With len, only bytes base..base+len-1
+   of the remote file are fetched (a member of a zip, say), and a server without ranges is a failure. */
+static int download_parallel(const char *url, const char *path, const char *part, uint64_t base, uint64_t len,
+                             const char *label) {
     const char *env = getenv("HV_DL_CONNECTIONS");
     int conns = env ? atoi(env) : 8;
     if (conns > 16) conns = 16;
+    if (len && conns < 1) conns = 1;
     char where[2048], mapname[1100];
     snprintf(mapname, sizeof mapname, "%s.map", part);
-    uint64_t total = conns > 1 ? probe(url, where, sizeof where) : 0;
+    uint64_t total = conns > 1 || len ? probe(url, where, sizeof where) : 0;
+    if (len) {
+        if (!total || base + len > total) {
+            fprintf(stderr, "henge: the server doesn't offer that part of the file\n");
+            return -1;
+        }
+        total = len;
+    }
     if (!total) {
         /* one connection from here: a chunked .part has holes, so it can't be appended to */
         if (access(mapname, F_OK) == 0) unlink(part), unlink(mapname);
         return 0;
     }
-    Par p = {.conns = conns, .total = total, .chunks = (uint32_t)((total + CHUNK - 1) / CHUNK)};
+    Par p = {.conns = conns, .total = total, .base = base, .chunks = (uint32_t)((total + CHUNK - 1) / CHUNK)};
     p.done = calloc(p.chunks, sizeof *p.done);
     p.active = calloc(p.chunks, 1);
     p.retry_at = calloc(p.chunks, sizeof *p.retry_at);
@@ -465,13 +477,13 @@ static int download_parallel(const char *url, const char *path, const char *part
                 if (got > mark) stuck = 0;
                 mark_t = now, mark = got;
             }
-            fprintf(stderr, "\rhenge: downloading macOS %.1f / %.1f GB (%.0f%%) %.1f MB/s   ", got / 1e9, total / 1e9,
+            fprintf(stderr, "\rhenge: downloading %s %.1f / %.1f GB (%.0f%%) %.1f MB/s   ", label, got / 1e9, total / 1e9,
                     100.0 * (double)got / (double)total, rate / 1e6);
             if (now - saved >= 2) save_map(&p), saved = now;
         }
         curl_multi_poll(m, NULL, 0, 250, NULL);
     }
-    fprintf(stderr, "\rhenge: downloading macOS %.1f / %.1f GB (100%%)   \n", total / 1e9, total / 1e9);
+    fprintf(stderr, "\rhenge: downloading %s %.1f / %.1f GB (100%%)   \n", label, total / 1e9, total / 1e9);
     result = fsync(p.fd) == 0 ? 1 : -1;
     goto done;
 stop:
@@ -504,10 +516,10 @@ int hv_download(const char *url, const char *path) {
     snprintf(part, sizeof part, "%s.part", path);
     struct stat st;
     if (stat(path, &st) == 0 && st.st_size > 0) return 0;
-    int par = download_parallel(url, path, part);
+    int par = download_parallel(url, path, part, 0, 0, "macOS");
     if (par != 0) return par == 1 ? 0 : -1;
     for (int attempt = 1; attempt <= 20; attempt++) {
-        Dl dl = {0};
+        Dl dl = {.label = "macOS"};
         dl.f = fopen(part, "ab");
         if (!dl.f) return -1;
         dl.base = ftello(dl.f);
@@ -538,6 +550,52 @@ int hv_download(const char *url, const char *path) {
         }
         fprintf(stderr, "\nhenge: download interrupted (%s, HTTP %ld); resuming (%d)\n", curl_easy_strerror(rc), status, attempt);
         sleep((unsigned)(attempt < 10 ? attempt : 10));
+    }
+    return -1;
+}
+
+int hv_download_range(const char *url, uint64_t off, uint64_t len, const char *path, const char *label) {
+    char part[1100];
+    snprintf(part, sizeof part, "%s.part", path);
+    struct stat st;
+    if (stat(path, &st) == 0 && (uint64_t)st.st_size == len) return 0;
+    if (!len) return -1;
+    return download_parallel(url, path, part, off, len, label) == 1 ? 0 : -1;
+}
+
+uint64_t hv_remote_size(const char *url) {
+    char where[2048];
+    return probe(url, where, sizeof where);
+}
+
+/* GET (off, len) or, with len 0, the whole (small) body; 0 or -1. *body is malloc'd. */
+int hv_fetch(const char *url, uint64_t off, uint64_t len, uint8_t **body, size_t *n) {
+    char range[64];
+    snprintf(range, sizeof range, "%llu-%llu", (unsigned long long)off, (unsigned long long)(off + len - 1));
+    for (int attempt = 1; attempt <= 6; attempt++) {
+        Buf b = {0};
+        CURL *c = curl_easy_init();
+        curl_easy_setopt(c, CURLOPT_URL, url);
+        if (len) curl_easy_setopt(c, CURLOPT_RANGE, range);
+        curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_buf);
+        curl_easy_setopt(c, CURLOPT_WRITEDATA, &b);
+        timeouts(c);
+        pick_dns(c, attempt);
+        CURLcode rc = curl_easy_perform(c);
+        long status = 0;
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+        curl_easy_cleanup(c);
+        if (rc == CURLE_OK && (len ? status == 206 && b.n == len : status == 200)) {
+            *body = b.p, *n = b.n;
+            return 0;
+        }
+        free(b.p);
+        if (rc == CURLE_OK && status >= 400 && status < 500 && status != 429) {
+            fprintf(stderr, "henge: request failed (HTTP %ld)\n", status);
+            return -1;
+        }
+        sleep((unsigned)attempt);
     }
     return -1;
 }

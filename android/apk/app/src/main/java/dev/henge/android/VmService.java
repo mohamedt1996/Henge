@@ -34,6 +34,30 @@ public class VmService extends Service {
 
     public static File macDir(Context c) { return new File(c.getFilesDir(), "mac"); }
     /** The folder the Mac shares with the tablet (host/share.c), and in it what Settings > Mac apps brings in. */
+    /** iPadOS (experimental, docs/IPADOS.md): its own folder, apart from the Mac's: the release's files and its Data disk. */
+    public static File ipadosDir(Context c) { return new File(c.getFilesDir(), "ipados"); }
+    /** The files iPadOS runs on, in ipadosDir. Install iPadOS fetches os.img and systemos.img from Apple's restore image
+     *  on the tablet and copies edk2-gunyah.fd from the APK (built from open source); droidvm-disk.img (UniXNU's
+     *  boot disk, made from Apple's files for one tablet) is picked by the user. */
+    public static final String[] IPADOS_FILES = {"edk2-gunyah.fd", "droidvm-disk.img", "os.img", "systemos.img"};
+    public static boolean ipadosInstalled(Context c) {
+        for (String n : IPADOS_FILES) if (!new File(ipadosDir(c), n).isFile()) return false;
+        return true;
+    }
+    /** Which system the engine runs: "mac" or "ipados" (one at a time). */
+    public static volatile String machine = "mac";
+    public static boolean ipadosRunning() { return busy() && "ipados".equals(machine); }
+    public static boolean ipadosInstalling() { return ipadosRunning() && "installing-ipados".equals(state); }
+    /** Build the Data seed (android/ipados_data.c): the engine, as the app, writes data-seed.dbr and seed.json in
+     *  ipadosDir from os.img's /private/var; under a second, nothing runs. */
+    public static boolean ipadosBuildingData() { return ipadosRunning() && "building-ipados-data".equals(state); }
+    public static final String EXTRA_DATA_UUID = "dataUuid";
+    /** The files Install iPadOS gets by itself (the rest is the boot disk, which the user picks). */
+    public static final String[] IPADOS_FETCHED = {"edk2-gunyah.fd", "os.img", "systemos.img"};
+    public static boolean ipadosFetched(Context c) {
+        for (String n : IPADOS_FETCHED) if (!new File(ipadosDir(c), n).isFile()) return false;
+        return true;
+    }
     public static File shareDir(Context c) { return new File(c.getFilesDir(), "share"); }
     public static File macAppsDir(Context c) { return new File(shareDir(c), "Mac Apps"); }
     /** The Mac's crash reports, sent by the script at /.henge/reports (host/share.c); saved to Downloads with the log. */
@@ -201,7 +225,8 @@ public class VmService extends Service {
         String mode = intent.getStringExtra(EXTRA_MODE);
         int ram = intent.getIntExtra(EXTRA_RAM, 4096), cpus = intent.getIntExtra(EXTRA_CPUS, 2);
         String release = intent.getStringExtra(EXTRA_RELEASE);
-        startForeground(1, notification("install".equals(mode) ? "Installing macOS" : "Mac running"),
+        startForeground(1, notification("install".equals(mode) ? "Installing macOS" : "ipados-install".equals(mode) ? "Installing iPadOS"
+                : "ipados-data".equals(mode) ? "Building iPadOS's Data seed" : "ipados".equals(mode) ? "iPadOS running" : "Mac running"),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "henge:vm");
@@ -211,6 +236,30 @@ public class VmService extends Service {
             new Thread(() -> adopt(pid), "engine").start();
             return START_NOT_STICKY;
         }
+        if ("ipados-install".equals(mode)) {
+            machine = "ipados";
+            state = "installing-ipados"; // not "installing": that is the Mac's install (MainActivity.installing)
+            new Thread(this::installIpados, "engine").start();
+            return START_NOT_STICKY;
+        }
+        if ("ipados-data".equals(mode)) {
+            machine = "ipados";
+            state = "building-ipados-data";
+            String uuid = intent.getStringExtra(EXTRA_DATA_UUID);
+            new Thread(() -> buildIpadosData(uuid), "engine").start();
+            return START_NOT_STICKY;
+        }
+        if ("ipados".equals(mode)) {
+            machine = "ipados";
+            engineMode = "gunyah";
+            new Thread(() -> {
+                int live = liveEngine(this);
+                if (live > 0) adopt(live);
+                else runIpados(ram, cpus);
+            }, "engine").start();
+            return START_NOT_STICKY;
+        }
+        machine = "mac";
         boolean deleteImage = intent.getBooleanExtra("deleteImage", false);
         String gpu = intent.getStringExtra("gpu");
         engineMode = "gunyah".equals(intent.getStringExtra("engine")) ? "gunyah" : "jit";
@@ -595,6 +644,123 @@ public class VmService extends Service {
     /** 0.3.111: takes back an engine that outlived the app's last process: the Mac shows as running (Stop works, Start
      *  makes no second one), the GPU starts again in this process (the engine waits for it: "waiting for the app's GPU"),
      *  and when the engine ends, what its shell would have done after it (files handed back, settings restored). */
+    /** Install iPadOS: the firmware from the APK's assets, then the engine (as the app, no root) fetches os.img and
+     *  systemos.img from Apple's restore image (android/ipados_fetch.c), resumable; progress goes to the log. */
+    private void installIpados() {
+        File files = getFilesDir(), dir = ipadosDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
+        dir.mkdirs();
+        appendLog(log, "\n=== iPadOS: install");
+        int code = -1;
+        File fw = new File(dir, "edk2-gunyah.fd"), part = new File(dir, "edk2-gunyah.fd.part");
+        try (java.io.InputStream in = getAssets().open("ipados/edk2-gunyah.fd"); FileOutputStream out = new FileOutputStream(part)) {
+            byte[] buf = new byte[1 << 16];
+            for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
+            out.getFD().sync();
+        } catch (Exception e) {
+            part.delete();
+            appendLog(log, "henge app: this build of Henge carries no iPadOS firmware (" + e.getMessage() + "); pick one by hand");
+        }
+        if (part.isFile() && !part.renameTo(fw)) appendLog(log, "henge app: could not save " + fw.getPath());
+        if (part.isFile() || fw.isFile()) appendLog(log, "henge: iPadOS firmware (edk2-gunyah, open source) in place");
+        try {
+            String engine = getApplicationInfo().nativeLibraryDir + "/libhengevm.so";
+            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", "echo $$ > \"$HENGE_PID\"; exec \"$0\" \"$@\"",
+                    engine, "--machine", "ipados", "--install-ipados", dir.getPath());
+            pb.directory(files);
+            pb.environment().put("HOME", files.getPath());
+            pb.environment().put("TMPDIR", getCacheDir().getPath());
+            pb.environment().put("HENGE_PID", pidFile.getPath());
+            pb.environment().put("GLIBC_TUNABLES", "glibc.pthread.rseq=0");
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+            process = pb.start();
+            code = process.waitFor();
+        } catch (Exception e) {
+            appendLog(log, "henge app: could not start the engine: " + e);
+        }
+        appendLog(log, "henge app: iPadOS install: the engine exited (" + code + ")");
+        exportLog(this);
+        state = code == 0 ? "stopped" : "install stopped (" + code + ")";
+        process = null;
+        machine = "mac";
+        if (wake != null && wake.isHeld()) wake.release();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    /** Build iPadOS's Data seed: the engine (as the app, no root) reads os.img and writes data-seed.dbr and seed.json in
+     *  ipadosDir for the kernel's owner Data volume UUID (runner.c --build-ipados-data); its lines go to the log. */
+    private void buildIpadosData(String uuid) {
+        File files = getFilesDir(), dir = ipadosDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
+        appendLog(log, "\n=== iPadOS: Data seed for " + uuid);
+        int code = -1;
+        try {
+            String engine = getApplicationInfo().nativeLibraryDir + "/libhengevm.so";
+            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", "echo $$ > \"$HENGE_PID\"; exec \"$0\" \"$@\"",
+                    engine, "--machine", "ipados", "--build-ipados-data", dir.getPath(), "--data-uuid", uuid == null ? "" : uuid);
+            pb.directory(files);
+            pb.environment().put("HOME", files.getPath());
+            pb.environment().put("TMPDIR", getCacheDir().getPath());
+            pb.environment().put("HENGE_PID", pidFile.getPath());
+            pb.environment().put("GLIBC_TUNABLES", "glibc.pthread.rseq=0");
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+            process = pb.start();
+            code = process.waitFor();
+        } catch (Exception e) {
+            appendLog(log, "henge app: could not start the engine: " + e);
+        }
+        appendLog(log, "henge app: iPadOS Data seed: the engine exited (" + code + ")");
+        exportLog(this);
+        state = code == 0 ? "stopped" : "data seed stopped (" + code + ")";
+        process = null;
+        machine = "mac";
+        if (wake != null && wake.isHeld()) wake.release();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    /** iPadOS: the engine as root (Gunyah), on the files in ipadosDir; its serial console goes to the log. */
+    private void runIpados(int ram, int cpus) {
+        state = "running";
+        File files = getFilesDir(), dir = ipadosDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
+        String engine = getApplicationInfo().nativeLibraryDir + "/libhengevm.so";
+        int uid = android.os.Process.myUid();
+        StringBuilder q = new StringBuilder();
+        q.append("export HOME=").append(sq(files.getPath())).append(" TMPDIR=").append(sq(getCacheDir().getPath()))
+         .append(" HENGE_PID=").append(sq(pidFile.getPath()))
+         .append(" GLIBC_TUNABLES=glibc.pthread.rseq=0; cd ").append(sq(files.getPath()))
+         .append(" && ulimit -s 65520 2>/dev/null; touch engine.root; ")
+         .append(sq(engine)).append(" --machine ipados --ipados-dir ").append(sq(dir.getPath()))
+         .append(" --ram ").append(ram).append(" --cpus ").append(cpus)
+         .append(" & echo $! > \"$HENGE_PID\"; wait $!; code=$?; chown -R ").append(uid).append(':').append(uid).append(' ')
+         .append(sq(dir.getPath())).append("; restorecon -RF ").append(sq(dir.getPath()))
+         .append(" 2>/dev/null; rm -f engine.root; exit $code");
+        int code = -1;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("su", "-c", q.toString());
+            pb.directory(files);
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+            try (FileOutputStream o = new FileOutputStream(log, true)) {
+                o.write(("\n=== iPadOS: --machine ipados --ipados-dir " + dir.getPath() + " --ram " + ram + " --cpus " + cpus + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            process = pb.start();
+            code = process.waitFor();
+        } catch (Exception e) {
+            appendLog(log, "henge app: could not start the engine: " + e);
+        }
+        appendLog(log, "henge app: iPadOS: the engine exited (" + code + ")");
+        exportLog(this);
+        state = code == 0 ? "stopped" : "stopped (" + code + ")";
+        process = null;
+        machine = "mac";
+        if (wake != null && wake.isHeld()) wake.release();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
     private void adopt(int pid) {
         File files = getFilesDir(), mac = macDir(this), log = logFile(this), active = new File(files, "run.active");
         android.content.SharedPreferences prefs = getSharedPreferences("henge", MODE_PRIVATE);
@@ -603,14 +769,16 @@ public class VmService extends Service {
         state = "running";
         String cmdline = adoptedCmdline;
         if (cmdline.contains("--engine gunyah")) engineMode = "gunyah";
+        if (cmdline.contains("--machine ipados")) { engineMode = "gunyah"; machine = "ipados"; }
         String last = "";
         try { last = new String(Files.readAllBytes(active.toPath()), StandardCharsets.UTF_8).trim(); } catch (Exception ignored) { }
         String lastMode = last.contains("@") ? last.substring(0, last.indexOf('@')) : last;
-        boolean reims = lastMode.startsWith("reims") || cmdline.contains("--gpu reims");
+        boolean ipados = "ipados".equals(machine);
+        boolean reims = !ipados && (lastMode.startsWith("reims") || cmdline.contains("--gpu reims"));
         long logFrom = log.length();
         logLastCrash(log);
-        appendLog(log, "henge app: the Mac was still running (engine " + pid + ") after the app's process ended: taken back");
-        if ("reims-rgfx".equals(lastMode) && GpuView.loaded) {
+        appendLog(log, "henge app: " + (ipados ? "iPadOS" : "the Mac") + " was still running (engine " + pid + ") after the app's process ended: taken back");
+        if (!ipados && "reims-rgfx".equals(lastMode) && GpuView.loaded) {
             if (!GpuView.nativeRgfxStart(new File(mac, "gpu.reims").getPath(), log.getPath(), reimsHomeDir(this).getPath()))
                 appendLog(log, "henge app: today's runtime could not start again; Stop the Mac and start it");
         } else if (reims && GpuView.loaded) {
@@ -622,7 +790,7 @@ public class VmService extends Service {
                 appendLog(log, "henge app: the GPU could not start again; Stop the Mac and start it");
         }
         // 0.3.112: the sound too (0.3.111 took the Mac back silent).
-        if (!"off".equals(prefs.getString("sound", "on"))) new Thread(() -> playSound(log), "sound").start();
+        if (!ipados && !"off".equals(prefs.getString("sound", "on"))) new Thread(() -> playSound(log), "sound").start();
         // 0.3.112: the Mac's screen cannot come back: its GPU's objects (FIFOs, root page) lived in the app's last
         // process, and a new reims device has none of them (0.3.111's run: "resumed FIFO 1 is not below the FIFO count
         // 0" at every restart macOS tried, no frame after). So macOS is asked to shut down cleanly (the engine presses
@@ -664,6 +832,7 @@ public class VmService extends Service {
                 ? " (macOS restarted: start the Mac again)" : ""));
         exportLog(this);
         adoptedPid = 0;
+        machine = "mac";
         state = "stopped";
         shutdownAsked = 0;
         process = null;
@@ -1476,6 +1645,8 @@ public class VmService extends Service {
     public static void stop(Context c) {
         try {
             int pid = Integer.parseInt(new String(Files.readAllBytes(new File(c.getFilesDir(), "engine.pid").toPath())).trim());
+            if (ipadosInstalling() || ipadosBuildingData()) { Process p = process; if (p != null) p.destroy(); return; } // resumes next time
+            if ("ipados".equals(machine)) { signal(c, pid, 15); return; } // the engine ends the VM (android/runner.c)
             boolean save = !gunyah() && instantResume(c) && !ambrosiaRun && "running".equals(state);
             boolean ask = !save && "running".equals(state) && shutdownAsked == 0 && knowsShutDown(c);
             signal(c, pid, save ? 10 : ask ? 12 : 15);

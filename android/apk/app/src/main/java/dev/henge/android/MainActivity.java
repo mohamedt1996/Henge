@@ -208,7 +208,13 @@ public class MainActivity extends Activity {
     // MARK: Macs
 
     private void macs(LinearLayout page) {
-        boolean installed = VmService.installed(this), busy = VmService.busy(), running = busy && !installing();
+        macCard(page);
+        ipados(page);
+    }
+
+    private void macCard(LinearLayout page) {
+        boolean installed = VmService.installed(this), busy = VmService.busy(),
+                running = busy && !installing() && !VmService.ipadosRunning();
         if (installing()) {
             page.addView(notice("↓", "Installing " + macName() + "…", ACCENT_LIGHT, "See", v -> show(Tab.INSTALL)));
             page.addView(gap(14));
@@ -267,6 +273,310 @@ public class MainActivity extends Activity {
         facts.addView(gapW(10));
         facts.addView(fact("Free here", bytes(free())), new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(facts);
+    }
+
+    // MARK: iPadOS (experimental: DroidVM's iPadOS board on Gunyah, docs/IPADOS.md)
+
+    private static final int PICK_IPADOS = 9;
+    private static volatile String ipadosImporting, ipadosImportError;
+    private static volatile long ipadosDone, ipadosTotal;
+
+    private int ipadosRamMb() { return prefs.getInt("ipadosRamMB", 4096); }
+
+    private void ipados(LinearLayout page) {
+        page.addView(gap(22));
+        page.addView(heading("iPadOS (experimental)"));
+        boolean installed = VmService.ipadosInstalled(this), busy = VmService.busy(), running = VmService.ipadosRunning();
+        LinearLayout c = card(30);
+        if (ipadosImporting != null) {
+            c.addView(text("Copying " + ipadosImporting + "…", 16, TEXT, true));
+            c.addView(gap(10));
+            c.addView(bar(ipadosTotal > 0 ? ipadosDone / (double) ipadosTotal : 0, 7));
+            page.addView(c);
+            ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 1000);
+            return;
+        }
+        if (VmService.ipadosInstalling()) {
+            String log = ipadosLog(), line = ipadosInstallLine(log);
+            Matcher m = Pattern.compile("\\(([0-9]+)%\\)").matcher(line);
+            c.addView(text("Installing iPadOS", 22, TEXT, true));
+            c.addView(gap(6));
+            c.addView(text(line.isEmpty() ? "Starting" : line, 14, DIM, false));
+            c.addView(gap(10));
+            c.addView(bar(m.find() ? Integer.parseInt(m.group(1)) / 100.0 : 0, 7));
+            c.addView(gap(10));
+            c.addView(text("From Apple's own servers, about 10 GB. Keep Henge open; Stop and Install again picks up where it was.", 13, DIM, false));
+            c.addView(gap(10));
+            c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
+            page.addView(c);
+            ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 1000);
+            return;
+        }
+        if (VmService.ipadosBuildingData()) {
+            String line = ipadosInstallLine(ipadosLog("=== iPadOS: Data seed"));
+            c.addView(text("Building the Data seed", 22, TEXT, true));
+            c.addView(gap(6));
+            c.addView(text(line.isEmpty() ? "Starting" : line, 14, DIM, false));
+            c.addView(gap(10));
+            c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
+            page.addView(c);
+            ui.postDelayed(() -> { if (tab == Tab.MACS) render(true); }, 500);
+            return;
+        }
+        if (!installed) {
+            boolean fetched = VmService.ipadosFetched(this);
+            c.addView(text("No iPadOS yet", 22, TEXT, true));
+            c.addView(gap(6));
+            c.addView(text(fetched
+                    ? "iPadOS 27.0.1 and its firmware are here. One file is left: the boot disk (droidvm-disk.img). It is made "
+                      + "from Apple's files for one tablet, so it can't be downloaded: pick your own build of it "
+                      + "(UniXNU-droidvm, ipados27)."
+                    : "Install iPadOS downloads iPadOS 27.0.1 from Apple onto this tablet (about 10 GB; up to 18 GB free space "
+                      + "while it unpacks, 16 GB after) and adds its firmware, built from open source. The boot disk "
+                      + "(droidvm-disk.img) can't be downloaded: you pick your own build of it after.", 14, DIM, false));
+            c.addView(gap(6));
+            c.addView(text("Missing: " + missingIpados(), 13, WARN, false));
+            String last = VmService.state;
+            if (last != null && last.startsWith("install stopped")) {
+                String why = ipadosInstallLine(ipadosLog());
+                c.addView(gap(6));
+                c.addView(text("The last install stopped" + (why.isEmpty() ? "." : ": " + why), 13, BAD, false));
+            }
+            if (ipadosImportError != null) { c.addView(gap(6)); c.addView(text(ipadosImportError, 13, BAD, false)); }
+            c.addView(gap(14));
+            if (fetched) c.addView(primary("Pick the boot disk", !busy, v -> pickIpados()));
+            else c.addView(primary("Install iPadOS", !busy, v -> installIpados()));
+            if (busy) { c.addView(gap(6)); c.addView(text("Stop the Mac first: one system runs at a time.", 13, DIM, false)); }
+            if (fetched) ipadosDataSeed(c, busy);
+            c.addView(gap(10));
+            c.addView(link("Pick iPadOS's files by hand…", v -> pickIpados()));
+            page.addView(c);
+            return;
+        }
+        LinearLayout row = row();
+        row.addView(text("iPad", 22, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(pill(running ? "Running" : "Stopped", running ? GOOD : WARN));
+        c.addView(row);
+        c.addView(text("iPadOS 27 · " + ipadosRamMb() / 1024 + " GB · 4 CPUs · Gunyah", 15, DIM, false));
+        c.addView(gap(14));
+        if (running) {
+            c.addView(primary("▶  Open Screen", false, v -> { }));
+            c.addView(gap(6));
+            c.addView(text("No screen yet: the display comes in the next step. For now its boot shows in the log below.", 13, DIM, false));
+            c.addView(gap(10));
+            c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
+        } else {
+            c.addView(primary("▶  Run", !busy, v -> launchIpados()));
+            if (busy) { c.addView(gap(6)); c.addView(text("Stop the Mac first: one system runs at a time.", 13, DIM, false)); }
+            c.addView(gap(10));
+            c.addView(choiceRow("Memory", new String[]{"3 GB", "4 GB", "5 GB", "6 GB"}, Math.max(0, Math.min(3, ipadosRamMb() / 1024 - 3)),
+                    i -> { prefs.edit().putInt("ipadosRamMB", (i + 3) * 1024).apply(); render(true); }));
+            ipadosDataSeed(c, busy);
+            c.addView(gap(10));
+            c.addView(link("Replace iPadOS's files…", v -> pickIpados()));
+            c.addView(gap(10));
+            c.addView(link("Remove iPadOS (its files and its Data disk)", v -> new AlertDialog.Builder(this)
+                    .setMessage("Remove iPadOS's files and its Data disk from this tablet? The Mac is not touched.")
+                    .setPositiveButton("Remove", (d, w) -> { deleteTree(VmService.ipadosDir(this)); render(true); })
+                    .setNegativeButton("Cancel", null).show()));
+        }
+        page.addView(c);
+        if (running) { page.addView(gap(10)); page.addView(logCard(14, false)); }
+    }
+
+    // MARK: iPadOS's Data seed (android/ipados_data.c, docs/IPADOS.md "Data seed")
+
+    private static final int SAVE_IPADOS_DATA = 10;
+    private static final Pattern UUID_RE = Pattern.compile("[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}");
+
+    /** The card's Data seed part: what was built (seed.json), the last failure, Build, and Save a copy. Needs os.img. */
+    private void ipadosDataSeed(LinearLayout c, boolean busy) {
+        File dir = VmService.ipadosDir(this), seed = new File(dir, "data-seed.dbr"), rec = new File(dir, "seed.json");
+        c.addView(gap(14));
+        c.addView(hairline());
+        c.addView(gap(12));
+        String info = null;
+        if (seed.isFile() && rec.isFile()) {
+            try {
+                org.json.JSONObject j = new org.json.JSONObject(read(rec, 0));
+                info = "Data seed ready: " + j.optInt("files") + " files, " + j.optInt("folders") + " folders, "
+                        + j.optInt("seed_gib") + " GB, from iPadOS " + j.optString("build") + ". Volume UUID "
+                        + j.optString("volume_uuid") + ".";
+            } catch (Exception e) { info = null; }
+        }
+        c.addView(text(info != null ? info
+                : "Data seed: not built yet. It is iPadOS's first Data disk, made here from os.img for the volume UUID "
+                  + "your kernel mounts.", 13, info != null ? GOOD : DIM, false));
+        String last = VmService.state;
+        if (last != null && last.startsWith("data seed stopped")) {
+            String why = ipadosInstallLine(ipadosLog("=== iPadOS: Data seed"));
+            c.addView(gap(6));
+            c.addView(text("The last build stopped" + (why.isEmpty() ? "." : ": " + why), 13, BAD, false));
+        }
+        c.addView(gap(10));
+        c.addView(secondary(info != null ? "Build the Data seed again" : "Build the Data seed", busy ? DIM : TEXT,
+                v -> { if (!VmService.busy()) askIpadosDataUuid(); }));
+        if (info != null) {
+            c.addView(gap(10));
+            c.addView(link("Save a copy of the Data seed…", v -> {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/octet-stream");
+                i.putExtra(Intent.EXTRA_TITLE, "data-seed.dbr");
+                startActivityForResult(i, SAVE_IPADOS_DATA);
+            }));
+        }
+    }
+
+    /** The kernel's owner Data volume UUID (CONFIG_XNU_OWNER_DATA_VOLUME_UUID): the kernel mounts Data by it. */
+    private void askIpadosDataUuid() {
+        android.widget.EditText f = new android.widget.EditText(this);
+        f.setSingleLine(true);
+        f.setHint("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX");
+        f.setText(prefs.getString("ipadosDataUuid", ""));
+        f.setTypeface(Typeface.MONOSPACE);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+        box.addView(f);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("Build the Data seed")
+                .setMessage("The Data volume UUID your kernel was built with (CONFIG_XNU_OWNER_DATA_VOLUME_UUID in your "
+                        + "UniXNU build). The seed only mounts if they match.")
+                .setView(box)
+                .setPositiveButton("Build", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String u = f.getText().toString().trim();
+            if (!UUID_RE.matcher(u).matches()) { f.setError("A UUID: 8-4-4-4-12 hex digits"); return; }
+            u = u.toUpperCase(java.util.Locale.US);
+            prefs.edit().putString("ipadosDataUuid", u).apply();
+            d.dismiss();
+            Intent i = new Intent(this, VmService.class);
+            i.putExtra(VmService.EXTRA_MODE, "ipados-data");
+            i.putExtra(VmService.EXTRA_DATA_UUID, u);
+            startForegroundService(i);
+            ui.postDelayed(() -> render(true), 300);
+        }));
+        d.show();
+    }
+
+    private void saveIpadosData(Uri to) {
+        File from = new File(VmService.ipadosDir(this), "data-seed.dbr");
+        new Thread(() -> {
+            String msg;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(from);
+                 java.io.OutputStream out = getContentResolver().openOutputStream(to)) {
+                byte[] buf = new byte[1 << 16];
+                for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
+                msg = "Saved the Data seed";
+            } catch (Exception e) {
+                msg = "Could not save it: " + e.getMessage();
+            }
+            String m = msg;
+            ui.post(() -> android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show());
+        }, "ipados-data-save").start();
+    }
+
+    private String missingIpados() {
+        StringBuilder m = new StringBuilder();
+        for (String n : VmService.IPADOS_FILES)
+            if (!new File(VmService.ipadosDir(this), n).isFile()) m.append(m.length() > 0 ? ", " : "").append(n.endsWith(".fd") ? "the firmware (.fd)" : n);
+        return m.toString();
+    }
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
+    }
+
+    private void pickIpados() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(i, PICK_IPADOS);
+    }
+
+    /** The picked files into ipadosDir under the names the engine opens: any .fd is the firmware. Others are left out. */
+    private void importIpados(Intent data) {
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        File dir = VmService.ipadosDir(this);
+        dir.mkdirs();
+        List<Uri> take = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        StringBuilder skipped = new StringBuilder();
+        for (Uri u : uris) {
+            String n = displayName(u), to = null;
+            if (n.toLowerCase(java.util.Locale.US).endsWith(".fd")) to = "edk2-gunyah.fd";
+            else for (String f : VmService.IPADOS_FILES) if (f.equals(n)) to = f;
+            if (to == null) skipped.append(skipped.length() > 0 ? ", " : "").append(n);
+            else { take.add(u); names.add(to); }
+        }
+        ipadosImportError = skipped.length() > 0 ? "Not one of iPadOS's files, left out: " + skipped : null;
+        if (take.isEmpty()) { render(true); return; }
+        ipadosImporting = names.get(0);
+        render(true);
+        new Thread(() -> {
+            for (int k = 0; k < take.size(); k++) {
+                File to = new File(dir, names.get(k)), part = new File(dir, names.get(k) + ".part");
+                ipadosImporting = names.get(k) + " (" + (k + 1) + " of " + take.size() + ")";
+                ipadosDone = 0;
+                try (android.os.ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(take.get(k), "r");
+                     java.io.FileInputStream in = new java.io.FileInputStream(pfd.getFileDescriptor());
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
+                    ipadosTotal = pfd.getStatSize();
+                    byte[] buf = new byte[1 << 20];
+                    for (int r; (r = in.read(buf)) > 0; ) { out.write(buf, 0, r); ipadosDone += r; }
+                } catch (Exception e) {
+                    ipadosImportError = "Could not copy " + names.get(k) + ": " + e.getMessage();
+                    part.delete();
+                    continue;
+                }
+                to.delete();
+                if (!part.renameTo(to)) ipadosImportError = "Could not save " + to.getPath();
+            }
+            ipadosImporting = null;
+            ui.post(() -> render(true));
+        }, "ipados-import").start();
+    }
+
+    private void installIpados() {
+        Intent i = new Intent(this, VmService.class);
+        i.putExtra(VmService.EXTRA_MODE, "ipados-install");
+        startForegroundService(i);
+        ui.postDelayed(() -> render(true), 1000);
+    }
+
+    private String ipadosLog() { return ipadosLog("=== iPadOS: install"); }
+
+    private String ipadosLog(String header) {
+        File f = VmService.logFile(this);
+        String log = read(f, f.length() - 64 * 1024);
+        int at = log.lastIndexOf(header);
+        return at < 0 ? "" : log.substring(at);
+    }
+
+    /** The install's latest line ("downloading iPadOS 1.2 / 8.3 GB (14%) 30.1 MB/s", "unpacking …", a failure). */
+    private static String ipadosInstallLine(String log) {
+        int i = log.lastIndexOf("henge: ");
+        if (i < 0) return "";
+        int end = i + 7;
+        while (end < log.length() && log.charAt(end) != '\n' && log.charAt(end) != '\r') end++;
+        String l = log.substring(i + 7, end).trim();
+        return l.isEmpty() ? l : Character.toUpperCase(l.charAt(0)) + l.substring(1);
+    }
+
+    private void launchIpados() {
+        Intent i = new Intent(this, VmService.class);
+        i.putExtra(VmService.EXTRA_MODE, "ipados");
+        i.putExtra(VmService.EXTRA_RAM, ipadosRamMb());
+        i.putExtra(VmService.EXTRA_CPUS, 4);
+        startForegroundService(i);
+        ui.postDelayed(() -> render(true), 1000);
     }
 
     private View preview(boolean running) {
@@ -1135,6 +1445,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_IPADOS_DATA) {
+            if (result == RESULT_OK && data != null && data.getData() != null) saveIpadosData(data.getData());
+            return;
+        }
+        if (request == PICK_IPADOS) {
+            if (result == RESULT_OK && data != null) importIpados(data);
+            return;
+        }
         if (request == PICK_MAC_APP) {
             if (result == RESULT_OK && data != null && data.getData() != null) bringMacApp(data.getData());
             return;

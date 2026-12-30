@@ -4,3 +4,4 @@ android/apk/.gradle/
 android/apk/app/build/
 android/apk/build/
 __pycache__/
+android/apk/app/src/main/assets/ipados/

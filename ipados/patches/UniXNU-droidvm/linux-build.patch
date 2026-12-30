@@ -1,0 +1,42 @@
+diff --git a/ipados27/scripts/build-droidvm-devices.py b/ipados27/scripts/build-droidvm-devices.py
+index 77972b4..354d2bd 100644
+--- a/ipados27/scripts/build-droidvm-devices.py
++++ b/ipados27/scripts/build-droidvm-devices.py
+@@ -88,7 +88,8 @@ def command(rec, src, dst, extra=(), warnings=True):
+     return dst
+ 
+ 
+-LLVM = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++LLVM = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++       else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+ 
+ 
+ def stage_late(obj, stem):
+diff --git a/ipados27/scripts/build-droidvm-hid-input.py b/ipados27/scripts/build-droidvm-hid-input.py
+index 2f55663..d6520f5 100644
+--- a/ipados27/scripts/build-droidvm-hid-input.py
++++ b/ipados27/scripts/build-droidvm-hid-input.py
+@@ -511,7 +511,8 @@ def main():
+     ios_sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+     for stem in ('hid-bindings', 'hid-addresses'):
+         run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', ios_sdk, '-c', OUT / (stem + '.S'), '-o', OUT / (stem + '.o')])
+-    llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++    llvm = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++           else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+     late = OUT / 'NativeHidInput.late.o'
+     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
+          hid_obj, late])
+diff --git a/ipados27/scripts/build-droidvm-legacy-display.py b/ipados27/scripts/build-droidvm-legacy-display.py
+index 2e210b3..4f1f57c 100644
+--- a/ipados27/scripts/build-droidvm-legacy-display.py
++++ b/ipados27/scripts/build-droidvm-legacy-display.py
+@@ -267,7 +267,8 @@ asm.write_text(text)
+ sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+ run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
+ run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
+-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++llvm = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++       else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+ late = OUT / 'NativeLegacyDisplay.late.o'
+ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
+ 
