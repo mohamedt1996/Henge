@@ -219,6 +219,8 @@ class Volume:
     def _decmpfs(self, oid):
         hdr = self.xattr_data(oid, 'com.apple.decmpfs')
         magic, ctype, usize = struct.unpack_from('<4sIQ', hdr, 0)
+        if ctype in (1, 9):        # stored, inline
+            return hdr[16:][-usize:] if usize else b''
         if ctype in (3,):          # zlib, inline
             body = hdr[16:]
             return body[1:] if body[:1] == b'\xff' else zlib.decompress(body)
