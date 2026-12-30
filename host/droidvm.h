@@ -18,7 +18,7 @@ typedef struct HvDroidvmConfig {
     uint64_t ram_mb;   /* the VM's RAM, the boot region and the window together (DroidVM's default 5120) */
     int ncpus;         /* 1..8 (DroidVM's default 4) */
     uint64_t data_gb;  /* the Data store's size when it is made (16) */
-    int screen_w, screen_h; /* the screen offered, in pixels (0: 1032x1376) */
+    int screen_w, screen_h; /* the screen offered, in pixels (0: 2048x2732) */
 } HvDroidvmConfig;
 
 /* Runs the machine until the guest powers off, the VM fails or hv_droidvm_stop(). 0 when it ended normally, else a

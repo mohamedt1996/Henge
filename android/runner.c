@@ -210,7 +210,7 @@ static void usage(void) {
     fprintf(stderr,
             "usage (both forms also take --engine jit|gunyah): hengevm-android --install FOLDER [--release 15.6.1] [--ipsw FILE] [--disk-gb 64] [--rom FILE] [--cache DIR] [--ram MB] [--cpus N]\n"
             "   or: hengevm-android --mac FOLDER (exported from Henge on iOS) [options]\n"
-            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (1032x1376)] [--vnc PORT (5900)]\n"
+            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (2048x2732)] [--vnc PORT (5900)]\n"
             "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
             "   or: hengevm-android --machine ipados --install-ipados FOLDER   (os.img and systemos.img from Apple's restore image)\n"
             "   or: hengevm-android --machine ipados --build-ipados-data FOLDER --data-uuid UUID [--seed-gb N (2)]\n"
