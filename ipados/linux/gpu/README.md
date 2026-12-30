@@ -8,7 +8,7 @@ stored here or in a release.
 | Piece | What it does |
 |---|---|
 | `fetch.py DIR` | downloads cloudOS 27.2's kernelcache and Metal driver from Apple, checks their digests |
-| `kexts.py` | joins AppleParavirtIOSurface and AppleParavirtGPUIOGPUFamily to the kernel collection, after `fileset-add-kexts.py`; `kext-links.json` says where each of their 441 + 288 imports goes |
+| `kexts.py` | joins AppleParavirtIOSurface and AppleParavirtGPUIOGPUFamily to the kernel collection, after `fileset-add-kexts.py`; `kext-links.json` says where each of their imports goes, and which instructions change |
 | `HengeParavirtNub.cpp/.json` | the AppleARMIODevice those two drivers start on, with the VM's interrupts |
 | `DarwinBoot.patch` | makes `/arm-io/gfx` and `/arm-io/iosurface-mapper` from the VM's device tree |
 | `UniXNU-droidvm.patch` | the firmware framebuffer's display stands back when the VM has a GPU |
@@ -27,7 +27,18 @@ reims-vgpu in the app (`android/gpu/REIMS.md`), as for macOS. `--gpu reims` turn
 3. `plugin/build.py PLUGIN.dylib`, `addon.py --bundle DIR/AppleParavirtGPUMetalIOGPUFamily.bundle --plugin PLUGIN.dylib …`.
 4. `build-droidvm-trust.py --owner TRUST.json`, then the payload with `--gpu-addon ADDON.bin`.
 
+## What changes in Apple's driver
+
+- **Imports**: each call and data reference goes to the iPad collection's own function or symbol.
+- **Fields** (68 instructions): two base classes are 8 bytes smaller on the iPad (IOGPU, IOMobileFramebufferLegacy),
+  so inline accesses to their later fields move by -8.
+- **Pages** (22 instructions): UniXNU's kernel has 4 KiB pages where cloudOS has 16. The driver tells the GPU about memory
+  by page number, so here the numbers count 4 KiB. A table still has 4096 entries and now covers a quarter of the memory,
+  so a task's tables have three levels, not two. Buffers named by a single page number are allocated in one piece.
+  The host reads the same layout: `leaf_shift` in `android/gpu/reims_link.h`, set for this machine only
+  (`android/gpu/reims/reims_leaf_page.py`).
+
 ## State
 
-Checked so far: every import resolves and every relocated pointer lands on what it named (kexts.py on 24A446's own
-collection). Not booted yet.
+In the emulator (QEMU, `../rig/`, software Vulkan): the driver starts, its display is registered, iPadOS's programs open it,
+their shaders compile with `plugin/` and the host accepts them. Not run on a tablet yet.
