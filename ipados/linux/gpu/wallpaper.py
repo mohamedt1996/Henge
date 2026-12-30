@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""wallpaper.py SYSTEM_ROOT OUTPUT_DIR: iPadOS 27's default wallpaper with PNG images, for addon.py --wallpaper OUTPUT_DIR.
+"""wallpaper.py SYSTEM_ROOT OUTPUT_DIR: iPadOS's still wallpaper 7570 with PNG images, for addon.py --wallpaper OUTPUT_DIR.
 
-The wallpaper's two layers are HEIC images, which ImageIO decodes only with a hardware HEVC decoder, and the VM has none: the
-wallpaper stayed black. The kernel mounts these copies over the two layers (UniXNU's native_gpu_addon_prepare; the sealed system
+The wallpaper's two layers are HEIC images, which ImageIO decodes only with a hardware HEVC decoder, and the VM has none: it
+is black when chosen. (iPadOS 27 starts with another one, a scene drawn with Metal, which needs no images.) The kernel mounts these copies over the two layers (UniXNU's native_gpu_addon_prepare; the sealed system
 stays as it is). UniXNU's make-wallpaper-overlay.py does the same on a Mac, with sips.
 
 SYSTEM_ROOT holds the OS image's Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection (7z x os.img 'Library/Wallpaper/*').

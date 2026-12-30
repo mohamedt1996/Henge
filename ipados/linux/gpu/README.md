@@ -13,7 +13,7 @@ stored here or in a release.
 | `DarwinBoot.patch` | makes `/arm-io/gfx` and `/arm-io/iosurface-mapper` from the VM's device tree |
 | `UniXNU-droidvm.patch` | the firmware framebuffer's display stands back when the VM has a GPU |
 | `plugin/` | the Metal shader compiler plugin, which Apple ships only inside cloudOS's shared cache; built here with any clang and ld64.lld |
-| `wallpaper.py` | iPadOS's default wallpaper with PNG images: its own are HEIC, and the VM has no HEVC decoder, so it stayed black |
+| `wallpaper.py` | iPadOS's still wallpaper 7570 with PNG images: its own are HEIC, and the VM has no HEVC decoder. The default wallpaper is another, a scene drawn with Metal |
 | `addon.py` | packs the Metal driver and the plugin for `unixnu build payload --gpu-addon`, and their CDHashes for the trust cache |
 
 The host half is `host/droidvm.c` (the windows at 0x30200000, two doorbells) and `android/pvg_reims.c`; the GPU itself is
