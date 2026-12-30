@@ -2,6 +2,10 @@
 """The iPadOS machine under QEMU's software CPU: Henge's device tree (host/droidvm.c build_dtb) with QEMU virt's addresses,
 and a stub that enters the firmware as Henge's shim does. usage: mkrig.py NCPU RAM_MB"""
 import subprocess, sys
+# mkrig.py CPUS MIB gpu: with Apple's virtual GPU (gpu/henge_pvg.c)
+GPU='''gfx@b000000 { compatible="paravirtualizedgraphics,gpu"; reg=<0 0xb000000 0 0x10000>; interrupts=<0 200 1>; };
+iosurface-mapper@b010000 { compatible="paravirtualizedgraphics,iosurface"; reg=<0 0xb010000 0 0x10000>; interrupts=<0 201 1>; };
+''' if 'gpu' in __import__('sys').argv[3:] else ''
 n, ram = int(sys.argv[1]), int(sys.argv[2])
 base, size = 0x80600000, ram << 20
 cells = lambda v: f'{v >> 32:#x} {v & 0xffffffff:#x}'
@@ -18,7 +22,7 @@ gic: intc {{ compatible="arm,gic-v3"; #interrupt-cells=<3>; interrupt-controller
 timer {{ compatible="arm,armv8-timer"; interrupts=<1 13 0xf08 1 14 0xf08 1 11 0xf08 1 10 0xf08>; always-on; }};
 pl011@9000000 {{ compatible="arm,pl011","arm,sbsa-uart"; reg=<0 0x9000000 0 0x1000>; interrupts=<0 1 4>; current-speed=<115200>; }};
 {wins}
-psci {{ compatible="arm,psci-0.2"; method="hvc"; }};
+{GPU}psci {{ compatible="arm,psci-0.2"; method="hvc"; }};
 pclk: pclk {{ #clock-cells=<0>; compatible="fixed-clock"; clock-frequency=<24000000>; }};
 rtc@9010000 {{ compatible="arm,pl031","arm,primecell"; arm,primecell-periphid=<0x41030>; reg=<0 0x9010000 0 0x1000>; interrupts=<0 2 4>; clocks=<&pclk>; clock-names="apb_pclk"; }};
 }};

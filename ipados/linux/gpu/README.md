@@ -41,4 +41,4 @@ reims-vgpu in the app (`android/gpu/REIMS.md`), as for macOS. `--gpu reims` turn
 ## State
 
 In the emulator (QEMU, `../rig/`, software Vulkan): the driver starts, its display is registered, iPadOS's programs open it,
-their shaders compile with `plugin/` and the host accepts them. Not run on a tablet yet.
+their shaders compile with `plugin/` and the host accepts them. iPadOS draws its lock screen through them. Not run on a tablet yet.

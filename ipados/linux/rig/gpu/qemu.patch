@@ -1,0 +1,31 @@
+diff --git a/hw/arm/virt.c b/hw/arm/virt.c
+index be2856c..3ce5f36 100644
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -43,6 +43,7 @@
+ #include "hw/display/ramfb.h"
+ #include "net/net.h"
+ #include "sysemu/device_tree.h"
++#include "hw/misc/henge_pvg.h"
+ #include "sysemu/numa.h"
+ #include "sysemu/runstate.h"
+ #include "sysemu/tpm.h"
+@@ -2286,6 +2287,7 @@ static void machvirt_init(MachineState *machine)
+     vms->highmem_ecam &= (!firmware_loaded || aarch64);
+ 
+     create_rtc(vms);
++    henge_pvg_create(vms->memmap[VIRT_MEM].base, machine->ram_size, qdev_get_gpio_in(vms->gic, 200), qdev_get_gpio_in(vms->gic, 201));
+ 
+     create_pcie(vms);
+ 
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index 36c20d5..1a73d24 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -154,3 +154,5 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
+ 
+ # HPPA devices
+ system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
++
++system_ss.add(files('henge_pvg.c'), declare_dependency(link_args: ['/home/user/qrig/pvg_reims.o']))
+void henge_pvg_create(uint64_t ram_pa, uint64_t ram_size, qemu_irq gfx, qemu_irq iosfc);

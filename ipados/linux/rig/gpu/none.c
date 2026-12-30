@@ -1,0 +1,10 @@
+#include <stdlib.h>
+void hv_machine_add_mmio(void){abort();}
+void hv_machine_add_ram(void){abort();}
+void hv_pci_add_bar(void){abort();}
+void hv_pci_bar_addr(void){abort();}
+void hv_pci_init(void){abort();}
+void hv_pcie_attach(void){abort();}
+void hv_phys_write(void){abort();}
+void hv_ram_lookup(void){abort();}
+void hv_vmapple_mem(void){abort();}
