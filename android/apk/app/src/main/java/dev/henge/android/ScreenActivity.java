@@ -43,7 +43,7 @@ public class ScreenActivity extends Activity {
         boolean pad = VmService.ipadosRunning();
         if (pad) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
         String gpuMode = getSharedPreferences("henge", MODE_PRIVATE).getString("gpu", "on");
-        boolean vulkan = !pad && ("vulkan".equals(gpuMode) || "reims".equals(gpuMode)) && GpuView.loaded;
+        boolean vulkan = GpuView.loaded && (pad ? VmService.ipadosGpu3d(this) : "vulkan".equals(gpuMode) || "reims".equals(gpuMode));
         // Settings > Screen scaling: the native screen reads this each time it makes a swapchain's screen
         // (android/gpu/replay/screen_vk.c): "0" keeps the window-sized swapchain and the GPU's scaling blit.
         // "sharp" is the blit too, repeating each pixel where the scale is a whole number (HENGE_SCREEN_SHARP).
@@ -59,7 +59,7 @@ public class ScreenActivity extends Activity {
         }
         view = new RfbView(this);
         view.overlay = vulkan;
-        view.macPointer = vulkan && "reims".equals(gpuMode);
+        view.macPointer = vulkan && !pad && "reims".equals(gpuMode);
         view.trackpad = "trackpad".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("touch", "direct"));
         view.magic = "magic".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("touch", "direct"));
         // Settings > Mouse: Android's pointer (the default): a mouse moves Android's own pointer, drawn by the
@@ -430,7 +430,7 @@ public class ScreenActivity extends Activity {
 
         private void layoutScreen() {
             scrW = fbW; scrH = fbH;
-            if (overlay && macPointer) {
+            if (overlay && (macPointer || pad())) {
                 try { GpuView.nativeReimsMode(macMode); } catch (Throwable ignored) { macMode[0] = 0; }
                 if (macMode[0] >= 320 && macMode[1] >= 200) { scrW = macMode[0]; scrH = macMode[1]; }
             }

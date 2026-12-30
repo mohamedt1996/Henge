@@ -90,6 +90,10 @@ struct ghsm_share_blob { int32_t vm_fd; uint32_t label, flags, mem_handle; uint6
 #define PL031_PA 0x2000ull
 #define PL031_SPI 1
 #define NSPI 32
+/* The paravirtual GPU (cfg->gpu_create): the windows where Apple's own virtual iPhone has them, on free SPIs. */
+#define PVG_PA 0x30200000ull       /* the GPU's registers, then the IOSurface mapper's */
+#define PVG_SIZE 0x10000ull
+#define PVG_SPI0 20
 #define SHARE_CHUNK (256ull << 20)  /* a piece of 2 MB pages (host/gunyah.c's sizes, proven on the tablet) */
 #define SMALL_CHUNK (8ull << 20)    /* a piece of 4 KB pages */
 #define MAX_PIECES 600
@@ -105,6 +109,7 @@ static volatile int vcpu_alive[MAX_CPUS];
 static pthread_mutex_t kill_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile int stop_req, end_reason;
 static int irq_fd[NSPI];
+static uint64_t (*pvg_mmio)(int device, int write, uint64_t off, uint64_t v, unsigned len); /* set: the VM has the GPU */
 static uint8_t *boot, *win;
 static uint64_t win_size;
 static uint64_t handoff[HANDOFF_SIZE / 8];
@@ -134,6 +139,8 @@ static void raise_spi(int spi) {
     uint64_t one = 1;
     if (write(irq_fd[spi], &one, 8) < 0 && errno != EAGAIN) say("ringing the doorbell of SPI %d: %s", spi, strerror(errno));
 }
+
+static void pvg_raise(int device) { raise_spi(PVG_SPI0 + (device & 1)); }
 
 /* ---- the serial ports: lines to the log ---- */
 
@@ -968,6 +975,9 @@ static uint64_t mmio(uint64_t pa, uint64_t v, int wr, unsigned len) {
         }
         return off < 0x4000 ? handoff[off / 8] : 0;
     }
+    /* Not under the devices' lock: each access waits for the GPU's process, which takes its own locks. */
+    if (pvg_mmio && pa >= PVG_PA && pa < PVG_PA + 2 * PVG_SIZE)
+        return pvg_mmio((int)((pa - PVG_PA) / PVG_SIZE), wr, (pa - PVG_PA) % PVG_SIZE, v, len);
     pthread_mutex_lock(&dev_mu);
     uint64_t r = 0;
     if (pa >= VIRTIO_BASE && pa < VIRTIO_BASE + NVIRTIO * VIRTIO_STRIDE && (pa - VIRTIO_BASE) % VIRTIO_STRIDE < VIRTIO_SIZE)
@@ -1025,7 +1035,9 @@ static void prop_reg(Fdt *f, uint64_t a, uint64_t s) {
     prop_u32s(f, "reg", r, 4);
 }
 
-static int spi_wanted(int spi) { return (spi >= VIRTIO_SPI0 && spi < VIRTIO_SPI0 + NVIRTIO) || spi == PL011_SPI; }
+static int spi_wanted(int spi) {
+    return (spi >= VIRTIO_SPI0 && spi < VIRTIO_SPI0 + NVIRTIO) || spi == PL011_SPI || (pvg_mmio && (spi == PVG_SPI0 || spi == PVG_SPI0 + 1));
+}
 static int spi_level(int spi) { return spi >= VIRTIO_SPI0 && spi < VIRTIO_SPI0 + NVIRTIO; }
 
 static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_t size_max) {
@@ -1138,6 +1150,17 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
         uint32_t irq[3] = {0, (uint32_t)(VIRTIO_SPI0 + i), 4};
         prop_u32s(&f, "interrupts", irq, 3);
         prop(&f, "dma-coherent", NULL, 0);
+        end(&f);
+    }
+
+    /* The paravirtual GPU: DarwinBoot makes /arm-io/gfx and /arm-io/iosurface-mapper of these (ipados/linux/gpu). */
+    for (int i = 0; pvg_mmio && i < 2; i++) {
+        snprintf(n, sizeof n, "%s@%llx", i ? "iosurface-mapper" : "gfx", (unsigned long long)(PVG_PA + PVG_SIZE * i));
+        begin(&f, n);
+        prop_str(&f, "compatible", i ? "paravirtualizedgraphics,iosurface" : "paravirtualizedgraphics,gpu");
+        prop_reg(&f, PVG_PA + PVG_SIZE * i, PVG_SIZE);
+        uint32_t irq[3] = {0, (uint32_t)(PVG_SPI0 + i), 1};
+        prop_u32s(&f, "interrupts", irq, 3);
         end(&f);
     }
 
@@ -1292,7 +1315,8 @@ static void clean_window(void) {
     for (int i = 0; i < nt; i++) pthread_join(t[i], NULL);
 }
 
-static uint8_t *map_ram(uint64_t size) {
+/* `keep`: where the memfd goes when another process maps the RAM too (the GPU's), else NULL and it is closed. */
+static uint8_t *map_ram(uint64_t size, int *keep) {
     put_file("/sys/kernel/mm/transparent_hugepage/shmem_enabled", "advise");
     put_file("/sys/kernel/mm/transparent_hugepage/defrag", "madvise");
     int fd = (int)syscall(SYS_memfd_create, "henge-ipados-ram", 1u /* MFD_CLOEXEC */);
@@ -1302,7 +1326,8 @@ static uint8_t *map_ram(uint64_t size) {
     if (span == MAP_FAILED) { close(fd); return NULL; }
     uint8_t *at = (uint8_t *)(((uintptr_t)span + (2u << 20) - 1) & ~(uintptr_t)((2u << 20) - 1));
     uint8_t *p = mmap(at, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-    close(fd);
+    if (keep && p != MAP_FAILED) *keep = fd;
+    else close(fd);
     if (p == MAP_FAILED) { say("mapping the RAM: %s", strerror(errno)); return NULL; }
     madvise(p, size, MADV_HUGEPAGE);
     for (uint64_t o = 0; o < size; o += 4096) p[o] = 0; /* touched now: present and pinned before it is shared */
@@ -1429,8 +1454,14 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     if (dev < 0) { say("/dev/gunyah: %s (it needs root)", strerror(errno)); return -1; }
 
     say("preparing %llu MB of RAM", (unsigned long long)(win_size >> 20));
-    win = map_ram(win_size);
+    int ram_fd = -1;
+    win = map_ram(win_size, cfg->gpu_create && cfg->gpu_mmio ? &ram_fd : NULL);
     if (!win) return -1;
+    if (ram_fd >= 0) {
+        if (cfg->gpu_create(WINDOW_PA, win_size, ram_fd, pvg_raise)) pvg_mmio = cfg->gpu_mmio;
+        else close(ram_fd);
+        say("3D graphics: %s", pvg_mmio ? "on (Apple's paravirtual GPU)" : "off; the iPad draws in software");
+    }
     char path[1100];
     uint64_t fw_len = 0;
     snprintf(path, sizeof path, "%s/edk2-gunyah.fd", cfg->dir);

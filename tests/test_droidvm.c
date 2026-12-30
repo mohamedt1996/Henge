@@ -188,6 +188,38 @@ static void input(void) {
     CHECK(us[1] == 4 && is(ev, 0, 1, 30, 1) && is(ev, 1, 0, 0, 0) && is(ev, 2, 1, 30, 0));
 }
 
+/* The paravirtual GPU: in the tree and answered only when it is there, each window its own device, its interrupts
+   rung on their own doorbells. */
+static uint64_t pvg_last[5];
+static uint64_t pvg_seen(int device, int write, uint64_t off, uint64_t v, unsigned len) {
+    pvg_last[0] = (uint64_t)device, pvg_last[1] = (uint64_t)write, pvg_last[2] = off, pvg_last[3] = v, pvg_last[4] = len;
+    return 0x1234;
+}
+static int tree_has(const uint8_t *t, size_t n, const char *s) { return memmem(t, n, s, strlen(s) + 1) != NULL; }
+static void pvg(void) {
+    static uint8_t tree[DTB_MAX];
+    size_t n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30);
+    CHECK(n && !tree_has(tree, n, "paravirtualizedgraphics,gpu") && !tree_has(tree, n, "bell-14") && !spi_wanted(PVG_SPI0));
+    CHECK(mmio(PVG_PA + 0x1008, 0, 0, 4) == 0);
+    pvg_mmio = pvg_seen;
+    n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30);
+    CHECK(n && tree_has(tree, n, "gfx@30200000") && tree_has(tree, n, "paravirtualizedgraphics,gpu"));
+    CHECK(tree_has(tree, n, "iosurface-mapper@30210000") && tree_has(tree, n, "paravirtualizedgraphics,iosurface"));
+    CHECK(tree_has(tree, n, "bell-14") && tree_has(tree, n, "bell-15"));
+    for (int s = 0; s < NSPI; s++) CHECK(s != PVG_SPI0 || !spi_level(s));
+    CHECK(mmio(PVG_PA + 0x1008, 0, 0, 4) == 0x1234 && pvg_last[0] == 0 && !pvg_last[1] && pvg_last[2] == 0x1008 && pvg_last[4] == 4);
+    mmio(PVG_PA + PVG_SIZE + 0x1030, 7, 1, 8);
+    CHECK(pvg_last[0] == 1 && pvg_last[1] == 1 && pvg_last[2] == 0x1030 && pvg_last[3] == 7 && pvg_last[4] == 8);
+    int bell[2] = {eventfd(0, EFD_NONBLOCK), eventfd(0, EFD_NONBLOCK)};
+    irq_fd[PVG_SPI0] = bell[0], irq_fd[PVG_SPI0 + 1] = bell[1];
+    uint64_t rung = 0;
+    pvg_raise(1);
+    CHECK(read(bell[1], &rung, 8) == 8 && rung == 1 && read(bell[0], &rung, 8) < 0);
+    pvg_raise(0);
+    CHECK(read(bell[0], &rung, 8) == 8);
+    irq_fd[PVG_SPI0] = irq_fd[PVG_SPI0 + 1] = -1, pvg_mmio = NULL;
+}
+
 int main(void) {
     for (int i = 0; i < NSPI; i++) irq_fd[i] = -1;
     win_size = 16u << 20;
@@ -196,6 +228,7 @@ int main(void) {
     input_open();
     gpu();
     input();
+    pvg();
     printf(bad ? "test_droidvm: %d failed\n" : "test_droidvm: ok\n", bad);
     return bad != 0;
 }

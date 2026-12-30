@@ -19,6 +19,12 @@ typedef struct HvDroidvmConfig {
     int ncpus;         /* 1..8 (DroidVM's default 4) */
     uint64_t data_gb;  /* the Data store's size when it is made (16) */
     int screen_w, screen_h; /* the screen offered, in pixels (0: 1032x1376) */
+    /* The 3D GPU: Apple's paravirtual graphics, whose device runs elsewhere (android/pvg_reims.c; NULL: no 3D GPU, the
+       iPad then draws in software on the 2D screen). gpu_create is called once the RAM (the memfd `fd`, `size` bytes
+       at `pa`) is there and before the VM starts; it answers 1 with the device up, else 0. gpu_mmio takes the accesses
+       to its two windows (device 0 the GPU, 1 the IOSurface mapper) from the vCPU threads; `raise` is their interrupt. */
+    int (*gpu_create)(uint64_t pa, uint64_t size, int fd, void (*raise)(int device));
+    uint64_t (*gpu_mmio)(int device, int write, uint64_t off, uint64_t v, unsigned len);
 } HvDroidvmConfig;
 
 /* Runs the machine until the guest powers off, the VM fails or hv_droidvm_stop(). 0 when it ended normally, else a

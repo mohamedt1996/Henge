@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""gpu-kexts.py --scripts DIR --tree TREE --fileset IN --native KERNEL --record REC --source KC --output OUT
+"""gpu/kexts.py --scripts DIR --tree TREE --fileset IN --native KERNEL --record REC --source KC --output OUT
 
 Apple's virtual GPU driver into the iPadOS 27.0.1 (24A446) collection. The iPad's own kernelcache has none, so the two kexts,
 AppleParavirtIOSurface and AppleParavirtGPUIOGPUFamily, come from cloudOS 27.2 (24B115, kernelcache.research.vresearch101),
-whose IOSurface, IOMobileGraphicsFamily and IOAVFamily have the same class tables as the iPad's. gpu-kext-links.json
+whose IOSurface, IOMobileGraphicsFamily and IOAVFamily have the same class tables as the iPad's. kext-links.json
 says where each pointer out of them goes: to a kernel symbol of UniXNU, or to an address in the iPad's kept kexts.
 
 Two base classes are 8 bytes smaller on the iPad (IOGPU, IOMobileFramebufferLegacy), so inline accesses to their later
 fields move by -8 ("fields"). Everything else is relocation: the segments keep their offset in a 4 KiB page, so only adrp
 immediates and chained pointers change.
 
-SOURCE is the decompressed kernelcache, fetched from Apple at build time (gpu-fetch.py). Runs after fileset-add-kexts.py.
+SOURCE is the decompressed kernelcache, fetched from Apple at build time (gpu/fetch.py). Runs after fileset-add-kexts.py.
 """
 import argparse
 import hashlib
@@ -165,7 +165,7 @@ def main():
     p.add_argument('--native', type=Path, required=True, help='the unstripped native kernel in the collection')
     p.add_argument('--record', type=Path, required=True, help="XnuPrelink's record of the collection (kernel.json)")
     p.add_argument('--source', type=Path, required=True)
-    p.add_argument('--links', type=Path, default=HERE / 'gpu-kext-links.json')
+    p.add_argument('--links', type=Path, default=HERE / 'kext-links.json')
     p.add_argument('--output', type=Path, required=True)
     args = p.parse_args()
     sys.path[:0] = [str(args.tree / 'kits/XnuPrelink'), str(args.scripts)]

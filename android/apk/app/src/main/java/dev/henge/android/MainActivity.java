@@ -362,7 +362,7 @@ public class MainActivity extends Activity {
         if (running) {
             c.addView(primary("▶  Open Screen", true, v -> startActivity(new Intent(this, ScreenActivity.class))));
             c.addView(gap(6));
-            c.addView(text("Experimental: drawn by the CPU, so slow. Until the firmware sets the screen up it is blank; the boot shows in the log below.", 13, DIM, false));
+            c.addView(text((VmService.ipadosGpu3d(this) ? "Experimental: 3D graphics. " : "Experimental: drawn by the CPU, so slow. ") + "Until the firmware sets the screen up it is blank; the boot shows in the log below.", 13, DIM, false));
             c.addView(gap(10));
             c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
         } else {
@@ -371,6 +371,12 @@ public class MainActivity extends Activity {
             c.addView(gap(10));
             c.addView(choiceRow("Memory", new String[]{"3 GB", "4 GB", "5 GB", "6 GB"}, Math.max(0, Math.min(3, ipadosRamMb() / 1024 - 3)),
                     i -> { prefs.edit().putInt("ipadosRamMB", (i + 3) * 1024).apply(); render(true); }));
+            if (GpuView.loaded) {
+                c.addView(choiceRow("Graphics", new String[]{"CPU", "3D (test)"}, VmService.ipadosGpu3d(this) ? 1 : 0,
+                        i -> { prefs.edit().putString("ipadosGpu", i == 1 ? "reims" : "none").apply(); render(true); }));
+                if (VmService.ipadosGpu3d(this))
+                    c.addView(text("Untested on a tablet. It needs a boot disk with the GPU drivers in it; with an older one, or if the screen stays black, choose CPU.", 13, DIM, false));
+            }
             ipadosDataSeed(c, busy);
             c.addView(gap(10));
             c.addView(link("Replace iPadOS's files…", v -> pickIpados()));

@@ -1,0 +1,26 @@
+diff --git a/package/LegacyDisplayProbe.cpp b/package/LegacyDisplayProbe.cpp
+index e587bd4..22194e0 100644
+--- a/package/LegacyDisplayProbe.cpp
++++ b/package/LegacyDisplayProbe.cpp
+@@ -502,7 +502,13 @@ __attribute__((noreturn,noinline)) void native_legacy_backend_guard(unsigned slo
+       native_legacy_prepare_reason,native_legacy_prepare_attempts);
+ }
+ void native_legacy_display_probe(void);
++// Henge: Apple's paravirtual GPU brings its own display (AppleParavirtDisplay). A VM with it has no firmware framebuffer display.
++static bool hengeParavirtGpu(void) {
++    IORegistryEntry *gfx=IORegistryEntry::fromPath("/arm-io/gfx",gIODTPlane);
++    bool found=gfx!=nullptr;OSSafeReleaseNULL(gfx);return found;
++}
+ void native_legacy_display_probe(void) {
++    if(hengeParavirtGpu())return;
+     // The registration path and optional original-userclient inspection both
+     // reach this boot-thread entry. Run class constructors only once; a second
+     // postModLoad would attempt to register the same metaclasses again.
+@@ -554,6 +560,7 @@ extern void native_touch_probe(void);
+ extern void sheng_cpufreq_probe(void);
+ extern void sheng_gpu_power_probe(void);
+ void native_legacy_display_late_probe(void) {
++    if(hengeParavirtGpu())return;
+     droidvm_virtio_gpu_display_start();
+ #if !DROIDVM_NATIVE_KEXT   // as a kext, the display and the GPU only: the kernel's late probe runs the rest (DroidVMLateProbe.cpp)
+ #if !DROIDVM_KEXT_KEYSTORE   // the keystore kext (ipados27/kexts/DroidVMKeyStore.json) runs it from its own starter

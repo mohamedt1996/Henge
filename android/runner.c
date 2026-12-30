@@ -39,6 +39,8 @@ static void curl_global_init_all(void) { curl_global_init(CURL_GLOBAL_ALL); }
 #include <unistd.h>
 
 void hv_android_share_with_app(const char *path); /* pvg_android.c */
+int hv_reims_board_create(uint64_t ram_pa, uint64_t ram_size, int fd, void (*raise)(int device)); /* pvg_reims.c */
+uint64_t hv_reims_board_mmio(int device, int write, uint64_t off, uint64_t v, unsigned size);
 
 /* The tablet's own state in the heartbeat: when the whole Mac slows at once (0.3.27: frames from 10 ms to
    400 ms, the copies' comparisons twenty times slower, the Mac's CPUs a quarter as fast, all together) the
@@ -210,7 +212,7 @@ static void usage(void) {
     fprintf(stderr,
             "usage (both forms also take --engine jit|gunyah): hengevm-android --install FOLDER [--release 15.6.1] [--ipsw FILE] [--disk-gb 64] [--rom FILE] [--cache DIR] [--ram MB] [--cpus N]\n"
             "   or: hengevm-android --mac FOLDER (exported from Henge on iOS) [options]\n"
-            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (1032x1376)] [--vnc PORT (5900)]\n"
+            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (1032x1376)] [--gpu none|reims] [--vnc PORT (5900)]\n"
             "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
             "   or: hengevm-android --machine ipados --install-ipados FOLDER   (os.img and systemos.img from Apple's restore image)\n"
             "   or: hengevm-android --machine ipados --build-ipados-data FOLDER --data-uuid UUID [--seed-gb N (2)]\n"
@@ -811,6 +813,7 @@ static int build_ipados_data(int argc, char **argv, const char *dir) {
 static int run_ipados(int argc, char **argv) {
     HvDroidvmConfig c = {.ram_mb = 5120, .ncpus = 4, .data_gb = 16};
     int port = 5900;
+    const char *gpu = "none";
     for (int i = 1; i + 1 < argc; i += 2) {
         const char *a = argv[i], *v = argv[i + 1];
         if (!strcmp(a, "--ipados-dir")) c.dir = v;
@@ -825,6 +828,7 @@ static int run_ipados(int argc, char **argv) {
         else if (!strcmp(a, "--cpus")) c.ncpus = atoi(v);
         else if (!strcmp(a, "--data-gb")) c.data_gb = strtoull(v, NULL, 0);
         else if (!strcmp(a, "--vnc")) port = atoi(v);
+        else if (!strcmp(a, "--gpu")) gpu = v;
         else if (!strcmp(a, "--screen")) { if (sscanf(v, "%dx%d", &c.screen_w, &c.screen_h) != 2) usage(); }
         else if (strcmp(a, "--machine") && strcmp(a, "--engine")) usage();
     }
@@ -837,6 +841,15 @@ static int run_ipados(int argc, char **argv) {
     hv_vnc_guest = &guest;
     if (port && hv_vnc_start(port) == 0) fprintf(stderr, "hengevm: display on vnc://127.0.0.1:%d\n", port);
     else if (port) fprintf(stderr, "hengevm: vnc port %d unavailable\n", port);
+    if (!strcmp(gpu, "reims")) { /* the app's GPU, as the Mac's (main, below); its link file beside the iPad's disks */
+        static char path[1100], mode[32];
+        setenv("HV_RAM_FD_RELABEL", "1", 1);
+        snprintf(path, sizeof path, "%s/gpu.reims", c.dir);
+        setenv("HV_GPU_REIMS", path, 0);
+        snprintf(mode, sizeof mode, "%dx%d", c.screen_w ? c.screen_w : 1032, c.screen_h ? c.screen_h : 1376);
+        setenv("HV_REIMS_MODE", mode, 0);
+        c.gpu_create = hv_reims_board_create, c.gpu_mmio = hv_reims_board_mmio;
+    } else if (strcmp(gpu, "none")) usage();
     int rc = hv_droidvm_run(&c);
     fprintf(stderr, "hengevm: exit %d\n", rc);
     return rc == 0 ? 0 : 1;

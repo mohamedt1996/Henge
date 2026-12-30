@@ -1,5 +1,5 @@
 {
- "_comment": "Links of the two GPU kexts of cloudOS 27.2 (24B115, kernelcache.research.vresearch101) into the iPadOS 27.0.1 24A446 collection: kernel: address there -> UniXNU symbol; apple: address there -> address in the original 24A446 kernelcache; fields: load/store or movz sites whose immediate is 8 lower on the iPad. See gpu-kexts.py.",
+ "_comment": "Links of the two GPU kexts of cloudOS 27.2 (24B115, kernelcache.research.vresearch101) into the iPadOS 27.0.1 24A446 collection: kernel: address there -> UniXNU symbol; apple: address there -> address in the original 24A446 kernelcache; fields: load/store or movz sites whose immediate is 8 lower on the iPad. See kexts.py.",
  "source_sha256": "96d359062522e3d625fdb149583a039e53854bd52da7c279533f31c3e9390f6c",
  "ipad_sha256": "38e6d9fa5f789b8228f4617ef4c6d2a3fd8ab564abdc9b62920f1db53fc1780a",
  "kernel": {

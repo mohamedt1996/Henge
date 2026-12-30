@@ -1,0 +1,19 @@
+{
+  "_comment": "The AppleARMIODevice nubs, with their interrupts, that Apple's paravirtual GPU kexts start on (package/HengeParavirtNub.cpp), on the /arm-io/gfx and /arm-io/iosurface-mapper nodes DarwinBoot makes when the VM has the GPU. The kexts themselves come from cloudOS (Henge's ipados/linux/gpu/kexts.py).",
+  "name": "HengeParavirtNub",
+  "bundle": "com.henge.driver.HengeParavirtNub",
+  "version": "1.0.0",
+  "targets": ["ios"],
+  "sources": ["HengeParavirtNub.cpp"],
+  "builtin": [],
+  "personalities": {
+    "HengeParavirtGfx": {"IOClass": "HengeParavirtNub", "IOProviderClass": "IOPlatformDevice", "IONameMatch": "paravirtualizedgraphics,gpu", "IOMatchCategory": "HengeParavirtNub"},
+    "HengeParavirtIosfc": {"IOClass": "HengeParavirtNub", "IOProviderClass": "IOPlatformDevice", "IONameMatch": "paravirtualizedgraphics,iosurface", "IOMatchCategory": "HengeParavirtNub"}
+  },
+  "libraries": {
+    "com.apple.driver.AppleARMPlatform": "1.0.0",
+    "com.apple.kpi.iokit": "18.0.0",
+    "com.apple.kpi.libkern": "18.0.0",
+    "com.apple.kpi.unsupported": "18.0.0"
+  }
+}

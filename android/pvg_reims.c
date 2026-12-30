@@ -34,6 +34,7 @@ typedef struct {
     HvGic *gic;
     int gfx_irq, iosfc_irq;
     int nslots;
+    void (*raise)(int device); /* the iPadOS machine's interrupts (hv_reims_board_create); NULL: the engine's GIC */
     uint64_t waits, lost;
     uint64_t wait_ns; /* all CPUs' time inside forward(), for the heartbeat */
     /* 0.3.126: the waits apart: answers seen while still awake and those slept for, and of both the ones that were
@@ -284,10 +285,15 @@ static void *irq_thread(void *arg) {
     uint32_t seen = __atomic_load_n(&R.h->irq_seq, __ATOMIC_ACQUIRE);
     for (;;) {
         uint32_t bits = __atomic_exchange_n(&R.h->irq_bits, 0, __ATOMIC_ACQ_REL);
-        if (bits & HV_REIMS_IRQ_GFX) hv_gicv3_pend(R.gic, R.gfx_irq);
-        if (bits & HV_REIMS_IRQ_IOSFC) hv_gicv3_pend(R.gic, R.iosfc_irq);
+        if (R.raise) {
+            if (bits & HV_REIMS_IRQ_GFX) R.raise(HV_REIMS_GFX);
+            if (bits & HV_REIMS_IRQ_IOSFC) R.raise(HV_REIMS_IOSFC);
+        } else {
+            if (bits & HV_REIMS_IRQ_GFX) hv_gicv3_pend(R.gic, R.gfx_irq);
+            if (bits & HV_REIMS_IRQ_IOSFC) hv_gicv3_pend(R.gic, R.iosfc_irq);
+        }
         if (bits) {
-            if (R.m->ncpus == 1) hv_machine_wake(R.m);
+            if (R.m && R.m->ncpus == 1) hv_machine_wake(R.m);
             __atomic_fetch_add(&R.h->irqs, 1, __ATOMIC_RELAXED);
             continue;
         }
@@ -300,11 +306,10 @@ static void *irq_thread(void *arg) {
 
 /* The link file (HV_GPU_REIMS) and its header, filled and published, and the app waited for: the header, or NULL (the
    reason logged) for the GPU the engine has itself. `rgfx` names today's runtime's device and its region. */
-static HvReimsHeader *link_make(HvMachine *m, const char *path, uint32_t kind, uint64_t region_pa, uint64_t region_size,
+static HvReimsHeader *link_make(uint64_t ram_pa, uint64_t ram_size, const char *path, uint32_t kind, uint64_t region_pa, uint64_t region_size,
                                 uint64_t region_off) {
-    HvRam *ram = hv_ram_lookup(m, VMAPPLE_MEM);
     const char *file = getenv("HV_RAM_FILE");
-    if (!ram || !file || !*file) {
+    if (!ram_size || !file || !*file) {
         fprintf(stderr, "hengevm: reims: guest RAM is not a file the app can map; GPU off\n");
         return NULL;
     }
@@ -328,7 +333,7 @@ static HvReimsHeader *link_make(HvMachine *m, const char *path, uint32_t kind, u
     h->version = HV_REIMS_VERSION;
     h->kind = kind;
     h->region_pa = region_pa, h->region_size = region_size, h->region_off = region_off;
-    h->ram_pa = ram->pa, h->ram_size = ram->size;
+    h->ram_pa = ram_pa, h->ram_size = ram_size;
     snprintf(h->ram_file, sizeof h->ram_file, "%s", file);
     {   /* The Mac's RAM in memory (HV_RAM_MEMFD): its name, /proc/<engine>/fd/<n>, is one Android lets no app
            open, so the app is handed the descriptor over a socket and the header names the socket ('@...').
@@ -386,9 +391,10 @@ int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t i
     if (!path || !*path) return 0;
     const char *rg = getenv("HV_GPU_RGFX");
     if (rg && *rg == '1') return 0;
-    HvReimsHeader *h = link_make(m, path, HV_REIMS_KIND_PVG, 0, 0, 0);
+    HvRam *ram = hv_ram_lookup(m, VMAPPLE_MEM);
+    HvReimsHeader *h = link_make(ram ? ram->pa : 0, ram ? ram->size : 0, path, HV_REIMS_KIND_PVG, 0, 0, 0);
     if (!h) return 0;
-    R = (Reims){h, m, gic, gfx_irq, iosfc_irq, 0, 0, 0};
+    R = (Reims){.h = h, .m = m, .gic = gic, .gfx_irq = gfx_irq, .iosfc_irq = iosfc_irq};
     /* Self-locked, as the GIC: each access waits for the app, and under the engine's device lock that wait
        stalled every other device for the other vCPU (a timer or UART access queued behind a GPU register).
        reims-vgpu takes its own locks, as QEMU's MMIO calls into it do. */
@@ -401,6 +407,30 @@ int hv_pvg_external_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t i
     pthread_detach(t);
     fprintf(stderr, "hengevm: GPU: reims-vgpu in the app, through %s\n", path);
     return 1;
+}
+
+/* The iPadOS machine (host/droidvm.c), which is not an HvMachine: its RAM is the memfd `fd`, its accesses come from
+   its vCPU threads through hv_reims_board_mmio, and `raise` rings its doorbells. 1 with the app's GPU up, else 0. */
+int hv_reims_board_create(uint64_t ram_pa, uint64_t ram_size, int fd, void (*raise)(int device)) {
+    const char *path = getenv("HV_GPU_REIMS");
+    if (!path || !*path || fd < 0) return 0;
+    char text[64];
+    snprintf(text, sizeof text, "/proc/%d/fd/%d", (int)getpid(), fd);
+    setenv("HV_RAM_FILE", text, 1);
+    snprintf(text, sizeof text, "%d", fd);
+    setenv("HV_RAM_FD", text, 1);
+    HvReimsHeader *h = link_make(ram_pa, ram_size, path, HV_REIMS_KIND_PVG, 0, 0, 0);
+    if (!h) return 0;
+    R = (Reims){.h = h, .raise = raise};
+    pthread_t t;
+    if (pthread_create(&t, NULL, irq_thread, NULL) != 0) return 0;
+    pthread_detach(t);
+    fprintf(stderr, "hengevm: GPU: reims-vgpu in the app, through %s\n", path);
+    return 1;
+}
+
+uint64_t hv_reims_board_mmio(int device, int write, uint64_t off, uint64_t v, unsigned size) {
+    return forward(device, write, off, v, size);
 }
 
 /* ------ Graphics: rgfx: today's reims-vgpu, its own PCI GPU (android/gpu/rgfx) ------
@@ -562,9 +592,9 @@ int hv_rgfx_external_create(HvMachine *m, HvGic *gic, HvPcie *pcie) {
         fprintf(stderr, "hengevm: rgfx: no GPU memory; today's runtime's GPU is off\n");
         return 0;
     }
-    HvReimsHeader *h = link_make(m, path, HV_REIMS_KIND_RGFX, RGFX_REGION_PA, RGFX_REGION_SIZE, (uint64_t)off);
+    HvReimsHeader *h = link_make(ram->pa, ram->size, path, HV_REIMS_KIND_RGFX, RGFX_REGION_PA, RGFX_REGION_SIZE, (uint64_t)off);
     if (!h) { munmap(G.region, RGFX_REGION_SIZE), G.region = NULL; return 0; }
-    R = (Reims){h, m, gic, 0, 0, 0, 0, 0};
+    R = (Reims){.h = h, .m = m, .gic = gic};
     G.m = m;
     G.table[3] = 1; /* masked at reset */
     HvPciDev *d = &G.pci;

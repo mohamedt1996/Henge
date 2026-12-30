@@ -720,19 +720,41 @@ public class VmService extends Service {
         stopSelf();
     }
 
+    /** iPad > Graphics: 3D (experimental): Apple's paravirtual GPU, answered by reims-vgpu in this process as the Mac's
+     *  (Graphics: reims). It needs a boot disk with Apple's GPU drivers (ipados/linux/gpu). */
+    public static boolean ipadosGpu3d(Context c) {
+        return GpuView.loaded && "reims".equals(c.getSharedPreferences("henge", MODE_PRIVATE).getString("ipadosGpu", "none"));
+    }
+
+    /** reims-vgpu up for the iPad before the engine asks for it; false: this run draws in software. */
+    private boolean startIpadosGpu(File dir, File log) {
+        File link = new File(dir, "gpu.reims");
+        link.delete(); // the last run's: the app attaches only to the one this engine is about to make
+        android.content.SharedPreferences prefs = getSharedPreferences("henge", MODE_PRIVATE);
+        DeviceCheck.sh(true, "sysctl -w vm.max_map_count=2097152; true"); // as the Mac's (runMac)
+        udmabuf(log, "on".equals(prefs.getString("zerocopy", "off")));
+        File driver = !"turnip".equals(prefs.getString("reimsDriver", "turnip")) ? null
+                : !"stock".equals(prefs.getString("turnipBuild", "henge")) && GpuView.turnipHenge(this) != null ? GpuView.turnipHenge(this)
+                : GpuView.turnip(this);
+        if (GpuView.nativeReimsStart(link.getPath(), log.getPath(), reimsHomeDir(this).getPath(), driver == null ? null : driver.getPath())) return true;
+        appendLog(log, "henge app: this build has no reims-vgpu; the iPad draws in software");
+        return false;
+    }
+
     /** iPadOS: the engine as root (Gunyah), on the files in ipadosDir; its serial console goes to the log. */
     private void runIpados(int ram, int cpus) {
         state = "running";
         File files = getFilesDir(), dir = ipadosDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
         String engine = getApplicationInfo().nativeLibraryDir + "/libhengevm.so";
         int uid = android.os.Process.myUid();
+        boolean gpu = ipadosGpu3d(this) && startIpadosGpu(dir, log);
         StringBuilder q = new StringBuilder();
         q.append("export HOME=").append(sq(files.getPath())).append(" TMPDIR=").append(sq(getCacheDir().getPath()))
          .append(" HENGE_PID=").append(sq(pidFile.getPath()))
          .append(" GLIBC_TUNABLES=glibc.pthread.rseq=0; cd ").append(sq(files.getPath()))
          .append(" && ulimit -s 65520 2>/dev/null; touch engine.root; ")
          .append(sq(engine)).append(" --machine ipados --ipados-dir ").append(sq(dir.getPath()))
-         .append(" --ram ").append(ram).append(" --cpus ").append(cpus)
+         .append(" --ram ").append(ram).append(" --cpus ").append(cpus).append(gpu ? " --gpu reims" : "")
          .append(" & echo $! > \"$HENGE_PID\"; wait $!; code=$?; chown -R ").append(uid).append(':').append(uid).append(' ')
          .append(sq(dir.getPath())).append("; restorecon -RF ").append(sq(dir.getPath()))
          .append(" 2>/dev/null; rm -f engine.root; exit $code");
@@ -751,6 +773,7 @@ public class VmService extends Service {
         } catch (Exception e) {
             appendLog(log, "henge app: could not start the engine: " + e);
         }
+        if (gpu) GpuView.nativeReimsStop();
         appendLog(log, "henge app: iPadOS: the engine exited (" + code + ")");
         exportLog(this);
         state = code == 0 ? "stopped" : "stopped (" + code + ")";
@@ -789,6 +812,8 @@ public class VmService extends Service {
             if (!GpuView.nativeReimsStart(new File(mac, "gpu.reims").getPath(), log.getPath(), reimsHomeDir(this).getPath(), vulkanLib))
                 appendLog(log, "henge app: the GPU could not start again; Stop the Mac and start it");
         }
+        if (ipados && cmdline.contains("--gpu reims"))
+            appendLog(log, "henge app: the iPad's screen cannot come back (its GPU's state was in the app's last process): Stop it and run it again");
         // 0.3.112: the sound too (0.3.111 took the Mac back silent).
         if (!ipados && !"off".equals(prefs.getString("sound", "on"))) new Thread(() -> playSound(log), "sound").start();
         // 0.3.112: the Mac's screen cannot come back: its GPU's objects (FIFOs, root page) lived in the app's last

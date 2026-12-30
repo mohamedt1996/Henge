@@ -1,0 +1,41 @@
+diff --git a/DarwinBootPkg/Driver/FdtAdt.c b/DarwinBootPkg/Driver/FdtAdt.c
+index f095356..4b51835 100644
+--- a/DarwinBootPkg/Driver/FdtAdt.c
++++ b/DarwinBootPkg/Driver/FdtAdt.c
+@@ -23,6 +23,8 @@
+ //                            a driver that waits for the device instead of polling it (ArmCpu's armcpu_spi_attach). Not
+ //                            "interrupts": IOKit maps that one into interrupt specifiers through an interrupt-parent the
+ //                            GIC's node does not offer, and no driver here takes the device's interrupts through IOKit.
++//                            Henge's GPU, Apple's paravirtual graphics, is gfx and iosurface-mapper (FDT nodes compatible with
++//                            paravirtualizedgraphics,gpu and paravirtualizedgraphics,iosurface), with the same droidvm,intid.
+ //                            A virtio-console window is virtio-console-N. The serial ports: uart0 for the SBSA UART (an
+ //                            arm,pl011 node, crosvm's --serial hardware=sbsa) and com1..com4 for the 16550 COM ports (ns16550a
+ //                            nodes, in the FDT's order, which is crosvm's num), each with an AAPL,phandle; a COM port lies
+@@ -671,7 +673,9 @@ EFI_STATUS
+ FillDevices (DB_FDT_CLIENT *Fdt, VOID **Tree, UINTN *TreeSize)
+ {
+   STATIC CONST CHAR8  *Taken[] = { "data-store", "net", "virtio-gpu", "virtio-snd", "battery", "cpufreq", "input-0", "virtio-mmio-0", "virtio-media-0",
+-                                   "virtio-console-0", "uart0", "com1", "pcie", "gic-mbi" };
++                                   "virtio-console-0", "uart0", "com1", "pcie", "gic-mbi", "gfx", "iosurface-mapper" };
++  STATIC CONST CHAR8  *Paravirt[][3] = { { "gfx", "paravirtualizedgraphics,gpu", "APV_GFX" },
++                                         { "iosurface-mapper", "paravirtualizedgraphics,iosurface", "APV_IOSFC" } };
+   WINDOW       Windows[MAX_WINDOWS];
+   ADT_BUILDER  B;
+   UINT8        *Data;
+@@ -795,6 +799,16 @@ FillDevices (DB_FDT_CLIENT *Fdt, VOID **Tree, UINTN *TreeSize)
+   if ((Battery[1] != 0) && (Battery[0] >= ARMIO_BASE) && (Battery[0] <= ARMIO_END - Battery[1])) {
+     AddWindow (&B, "battery", "google,goldfish-battery", Battery[0], Battery[1], FALSE, NULL, NULL);
+   }
++  for (Index = 0; Index < ARRAY_SIZE (Paravirt); Index++) {
++    WINDOW Window;
++
++    ZeroMem (&Window, sizeof (Window));
++    if (EFI_ERROR (Fdt->FindCompatibleNode (Fdt, Paravirt[Index][1], &Node)) || !FdtReg (Fdt, Node, &Window.Base, &Window.Size) ||
++        (Window.Size == 0) || (Window.Base < ARMIO_BASE) || (Window.Base > ARMIO_END - Window.Size)) { continue; }
++    Window.Intid = FdtInterrupt (Fdt, Node);
++    AddVirtio (&B, Paravirt[Index][0], Paravirt[Index][1], &Window, NULL, NULL);
++    AddString (&B, "role", Paravirt[Index][2]);
++  }
+   if ((Cpufreq[1] != 0) && (Cpufreq[0] >= ARMIO_BASE) && (Cpufreq[0] <= ARMIO_END - Cpufreq[1])) {
+     AddWindow (&B, "cpufreq", "qemu,virtual-cpufreq", Cpufreq[0], Cpufreq[1], FALSE, NULL, NULL);
+   }

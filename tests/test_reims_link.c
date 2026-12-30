@@ -36,6 +36,10 @@ static void *app(void *arg) {
 static int checks, failures;
 #define CHECK(c, ...) do { checks++; if (!(c)) { printf("  FAIL " __VA_ARGS__); printf("\n"); failures++; } } while (0)
 
+uint64_t hv_runner_mac_cores(void) { return 0; } /* android/runner.c's */
+static volatile int raised[2];
+static void board_raise(int device) { __atomic_fetch_add(&raised[device], 1, __ATOMIC_ACQ_REL); }
+
 int main(void) {
     R.h = &hdr;
     hdr.app_ready = 1;
@@ -70,6 +74,21 @@ int main(void) {
           (long long)(spin_now_ns() / 1000));
     for (int i = 0; i < 200; i++) v = gfx_read(NULL, 0x44, 4);
     CHECK(v == 7, "reads with a learnt wait: %llu", (unsigned long long)v);
+    /* The iPadOS machine's way in and its interrupts: its own raise, never the engine's GIC (there is none). */
+    v = hv_reims_board_mmio(HV_REIMS_GFX, 0, 0x44, 0, 4);
+    CHECK(v == 7, "the board's read: %llu", (unsigned long long)v);
+    R.raise = board_raise;
+    pthread_t it;
+    pthread_create(&it, NULL, irq_thread, NULL);
+    for (int i = 0; i < 100 && !__atomic_load_n(&raised[1], __ATOMIC_ACQUIRE); i++) {
+        if (i == 5) {
+            __atomic_fetch_or(&hdr.irq_bits, HV_REIMS_IRQ_IOSFC, __ATOMIC_ACQ_REL);
+            __atomic_fetch_add(&hdr.irq_seq, 1, __ATOMIC_ACQ_REL);
+            futex(&hdr.irq_seq, FUTEX_WAKE, 1, NULL);
+        }
+        usleep(10000);
+    }
+    CHECK(raised[1] == 1 && raised[0] == 0, "the board's interrupts: gfx %d, iosurface %d", raised[0], raised[1]);
     printf("%d checks, %d failures\n", checks, failures);
     app_stop = 1;
     pthread_join(t, NULL);
