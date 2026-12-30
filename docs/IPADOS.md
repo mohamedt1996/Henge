@@ -84,3 +84,7 @@ Stop sends SIGTERM; the engine flushes the Data disk and ends the VM.
 
 - `HV_DROIDVM_SIZE_ONE_CELL=1`: `size-max` in one cell (as the Mac's VM) if the resource manager
   refuses DroidVM's two-cell form.
+
+Without a GPU, backboardd draws with CoreAnimation's software renderer, and its asynchronous layers fail an assertion there
+(`push_surface: found != slist->end ()`): opening Files ended backboardd and SpringBoard with it. The boot disk's kernel starts
+backboardd with `CA_DISABLE_ASYNCHRONOUS=1` (`droidvm-ca-async-off.patch`); the boot argument `droidvm-ca-async=1` leaves them on.
