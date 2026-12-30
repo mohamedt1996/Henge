@@ -1,5 +1,5 @@
 diff --git a/ipados27/board.toml b/ipados27/board.toml
-index 15f26b2..2f498ec 100644
+index 15f26b2..097cc8f 100644
 --- a/ipados27/board.toml
 +++ b/ipados27/board.toml
 @@ -141,13 +141,13 @@ kernel_args = [
@@ -36,6 +36,16 @@ index 15f26b2..2f498ec 100644
    # droidvm-gpu-clients is among the built-in boot arguments (package/DroidVMBootArgs27.c), not here: with the test tools the
    # list no longer fits the command line's 1023 bytes, and a value here would replace the built-in one.
    # Debug only: clear the MACF checks the release AMFI/Sandbox impose on an owner debug binary, at the XNU call sites
+@@ -181,6 +181,9 @@ kernel_args = [
+   # amfi_unrestrict_task_for_pid boot-arg, so that one was dropped.) A debug facility behind owner trust + ssh; no stock
+   # userland changes.
+   "owner-debug=1",
++  # KF_STACKSHOT_OVRD: the kernel refuses stackshots. ReportCrash takes one when a watchdog ends a program, and during one other
++  # CPUs could still run kernel code: "Assertion failed: not_in_kdp" panics (pmap.c, vm_map.c). Crash reports lack the stackshot.
++  "validation_disables=0x10",
+   "-v",
+ ]
+ 
 diff --git a/ipados27/patches/VirtioMmioBlock/0007-patient-reads.patch b/ipados27/patches/VirtioMmioBlock/0007-patient-reads.patch
 new file mode 100644
 index 0000000..3abd981
