@@ -36,6 +36,49 @@ index 15f26b2..2f498ec 100644
    # droidvm-gpu-clients is among the built-in boot arguments (package/DroidVMBootArgs27.c), not here: with the test tools the
    # list no longer fits the command line's 1023 bytes, and a value here would replace the built-in one.
    # Debug only: clear the MACF checks the release AMFI/Sandbox impose on an owner debug binary, at the XNU call sites
+diff --git a/ipados27/patches/xnu-12377/droidvm-ca-async-off.patch b/ipados27/patches/xnu-12377/droidvm-ca-async-off.patch
+new file mode 100644
+index 0000000..8829f84
+--- /dev/null
++++ b/ipados27/patches/xnu-12377/droidvm-ca-async-off.patch
+@@ -0,0 +1,28 @@
++--- a/bsd/kern/kern_exec.c
+++++ b/bsd/kern/kern_exec.c
++@@ -6938,6 +6938,25 @@
++ 			goto bad;
++ 		}
++ 		imgp->ip_argspace -= new_ptr_size; /* to hold envv[] entry */
+++		imgp->ip_envc++;
+++	}
+++
+++	/*
+++	 * DroidVM: without a GPU backboardd draws with CoreAnimation's software renderer, whose asynchronous layers push a surface
+++	 * the context never listed: an assertion that ends backboardd, and SpringBoard with it (opening Files does it). QuartzCore
+++	 * has a switch for them, read from the environment. droidvm-ca-async=1 leaves them on.
+++	 */
+++	if (imgp->ip_strings != NULL && strcmp(imgp->ip_strings + strlen(EXECUTABLE_KEY), "/usr/libexec/backboardd") == 0 &&
+++	    !PE_parse_boot_argn("droidvm-ca-async", NULL, 0)) {
+++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T("CA_DISABLE_ASYNCHRONOUS=1"), UIO_SYSSPACE, TRUE);
+++		if (error) {
+++			goto bad;
+++		}
+++		if (imgp->ip_argspace < new_ptr_size) {
+++			error = E2BIG;
+++			goto bad;
+++		}
+++		imgp->ip_argspace -= new_ptr_size;
++ 		imgp->ip_envc++;
++ 	}
++ 
+diff --git a/ipados27/patches/xnu-12377/ipados.series b/ipados27/patches/xnu-12377/ipados.series
+index 9d1c99a..dd1a817 100644
+--- a/ipados27/patches/xnu-12377/ipados.series
++++ b/ipados27/patches/xnu-12377/ipados.series
+@@ -5,3 +5,4 @@ droidvm-text-fixup-bitmap.patch
+ droidvm-gpu-grant-apps.patch
+ droidvm-gpu-sandbox-first.patch
+ droidvm-surface-gpu-wait.patch
++droidvm-ca-async-off.patch
 diff --git a/ipados27/scripts/build-droidvm-devices.py b/ipados27/scripts/build-droidvm-devices.py
 index 77972b4..354d2bd 100644
 --- a/ipados27/scripts/build-droidvm-devices.py
