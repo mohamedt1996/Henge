@@ -1,14 +1,8 @@
 diff --git a/ipados27/board.toml b/ipados27/board.toml
-index 15f26b2..08a9113 100644
+index 15f26b2..097cc8f 100644
 --- a/ipados27/board.toml
 +++ b/ipados27/board.toml
-@@ -138,16 +138,19 @@ kernel_args = [
-   # 2048x2732, the 12.9-inch iPad's 1024x1366 points. At one pixel per point (1024x1366) SpringBoard saw 512x683 points and laid the
-   # home screen out as an iPad mini's.
-   "offline-legacy-unit-scale=2",
-+  # Henge: no stackshots (KF_STACKSHOT_OVRD). ReportCrash takes one for each program a watchdog ends, and after some of them the
-+  # kernel panics: not_in_kdp stays 0 and the next assert on it fails (vm_map.c, pmap.c). Only hang reports are lost.
-+  "validation_disables=0x10",
+@@ -141,13 +141,13 @@ kernel_args = [
    # The display's refresh rate, 120 Hz as the VM's display runs (the EDID cannot carry 2048x2732 above 110 Hz), and CoreAnimation
    # rendering a frame ahead (CA_FORCE_TRIPLE_BUFFERED_LATENCY, set by the Metal plugin in the render server): as the macOS board's
    # DroidVMDisplay and WindowServer take them (Droid-VM/macOS-DroidVM droidvm-display-hz, ca-triple-buffer).
@@ -26,7 +20,7 @@ index 15f26b2..08a9113 100644
    "offline-legacy-pm=1",
    "offline-legacy-validate=1",
    "offline-legacy-transfer=1",
-@@ -166,12 +169,12 @@ kernel_args = [
+@@ -166,12 +166,12 @@ kernel_args = [
    "droidvm-monitor=1000",
    # Metal's 3D through the virtio GPU's DRM context (drm2kgsl on the host), and the AGXAccelerator for Metal's discovery, as the
    # iPadOS 17 kernel's built-in arguments (package/DroidVMBootArgs.c).
@@ -42,6 +36,16 @@ index 15f26b2..08a9113 100644
    # droidvm-gpu-clients is among the built-in boot arguments (package/DroidVMBootArgs27.c), not here: with the test tools the
    # list no longer fits the command line's 1023 bytes, and a value here would replace the built-in one.
    # Debug only: clear the MACF checks the release AMFI/Sandbox impose on an owner debug binary, at the XNU call sites
+@@ -181,6 +181,9 @@ kernel_args = [
+   # amfi_unrestrict_task_for_pid boot-arg, so that one was dropped.) A debug facility behind owner trust + ssh; no stock
+   # userland changes.
+   "owner-debug=1",
++  # KF_STACKSHOT_OVRD: the kernel refuses stackshots. ReportCrash takes one when a watchdog ends a program, and during one other
++  # CPUs could still run kernel code: "Assertion failed: not_in_kdp" panics (pmap.c, vm_map.c). Crash reports lack the stackshot.
++  "validation_disables=0x10",
+   "-v",
+ ]
+ 
 diff --git a/ipados27/patches/VirtioMmioBlock/0007-patient-reads.patch b/ipados27/patches/VirtioMmioBlock/0007-patient-reads.patch
 new file mode 100644
 index 0000000..3abd981

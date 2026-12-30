@@ -91,3 +91,7 @@ backboardd with `CA_DISABLE_ASYNCHRONOUS=1` (`droidvm-ca-async-off.patch`); the 
 
 The system disks' driver took a disk offline for good when one read passed 1 second; a 6 second stall in the rig ended launchd.
 `0007-patient-reads.patch` lets a read wait 60 seconds (`ipados/linux/rig/stall.sh` holds the reads to test it).
+
+Another change is the boot argument `validation_disables=0x10` in `board.toml`: the kernel refuses stackshots. iPadOS's crash
+reporter takes one when a watchdog ends a program, and during one other CPUs could still run kernel code, which panicked the guest
+(`Assertion failed: not_in_kdp`). Crash reports then lack the stackshot. Why the CPUs are not held is not known.
