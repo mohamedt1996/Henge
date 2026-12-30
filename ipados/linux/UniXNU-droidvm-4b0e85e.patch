@@ -1,0 +1,80 @@
+diff --git a/ipados27/board.toml b/ipados27/board.toml
+index 15f26b2..2f498ec 100644
+--- a/ipados27/board.toml
++++ b/ipados27/board.toml
+@@ -141,13 +141,13 @@ kernel_args = [
+   # The display's refresh rate, 120 Hz as the VM's display runs (the EDID cannot carry 2048x2732 above 110 Hz), and CoreAnimation
+   # rendering a frame ahead (CA_FORCE_TRIPLE_BUFFERED_LATENCY, set by the Metal plugin in the render server): as the macOS board's
+   # DroidVMDisplay and WindowServer take them (Droid-VM/macOS-DroidVM droidvm-display-hz, ca-triple-buffer).
+-  "droidvm-display-hz=120",
+-  "ca-triple-buffer=1",
++  "droidvm-display-hz=60",
++  "ca-triple-buffer=0",
+   # The GPU stack's diagnostics, which the Metal plugin read unconditionally before upstream AdrenoMetal a0f0287b put them behind
+   # switches: sheng-diag (the render server's frame trace, the clients' status and telemetry rows, Turnip's pass stamps) and log-gpu
+   # (the GPU stack's NSLog lines and the pipeline journal, pipelines.log). Both on, so the merge alone changes no measurement.
+-  "sheng-diag=1",
+-  "log-gpu=1",
++  "sheng-diag=0",
++  "log-gpu=0",
+   "offline-legacy-pm=1",
+   "offline-legacy-validate=1",
+   "offline-legacy-transfer=1",
+@@ -166,12 +166,12 @@ kernel_args = [
+   "droidvm-monitor=1000",
+   # Metal's 3D through the virtio GPU's DRM context (drm2kgsl on the host), and the AGXAccelerator for Metal's discovery, as the
+   # iPadOS 17 kernel's built-in arguments (package/DroidVMBootArgs.c).
+-  "vgpu-3d=1",
+-  "droidvm-gpu-metal=1",
++  "vgpu-3d=0",
++  "droidvm-gpu-metal=0",
+   # The plugin's addon view over /System/Library/Extensions and LaunchDaemons (the Data seed's /private/var/ngpu, staged by the fork's
+   # add-gpu-plugin-data.py --plugin build/adreno-metal-plugin27). The GPU clients and the other switches of iPadOS 17's built-in
+   # arguments this board has are built in as well (package/DroidVMBootArgs27.c).
+-  "sheng-gpu-addon=1",
++  "sheng-gpu-addon=0",
+   # droidvm-gpu-clients is among the built-in boot arguments (package/DroidVMBootArgs27.c), not here: with the test tools the
+   # list no longer fits the command line's 1023 bytes, and a value here would replace the built-in one.
+   # Debug only: clear the MACF checks the release AMFI/Sandbox impose on an owner debug binary, at the XNU call sites
+diff --git a/ipados27/scripts/build-droidvm-devices.py b/ipados27/scripts/build-droidvm-devices.py
+index 77972b4..354d2bd 100644
+--- a/ipados27/scripts/build-droidvm-devices.py
++++ b/ipados27/scripts/build-droidvm-devices.py
+@@ -88,7 +88,8 @@ def command(rec, src, dst, extra=(), warnings=True):
+     return dst
+ 
+ 
+-LLVM = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++LLVM = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++       else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+ 
+ 
+ def stage_late(obj, stem):
+diff --git a/ipados27/scripts/build-droidvm-hid-input.py b/ipados27/scripts/build-droidvm-hid-input.py
+index 2f55663..d6520f5 100644
+--- a/ipados27/scripts/build-droidvm-hid-input.py
++++ b/ipados27/scripts/build-droidvm-hid-input.py
+@@ -511,7 +511,8 @@ def main():
+     ios_sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+     for stem in ('hid-bindings', 'hid-addresses'):
+         run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', ios_sdk, '-c', OUT / (stem + '.S'), '-o', OUT / (stem + '.o')])
+-    llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++    llvm = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++           else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+     late = OUT / 'NativeHidInput.late.o'
+     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
+          hid_obj, late])
+diff --git a/ipados27/scripts/build-droidvm-legacy-display.py b/ipados27/scripts/build-droidvm-legacy-display.py
+index 07618cd..9665dac 100644
+--- a/ipados27/scripts/build-droidvm-legacy-display.py
++++ b/ipados27/scripts/build-droidvm-legacy-display.py
+@@ -267,7 +267,8 @@ asm.write_text(text)
+ sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+ run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
+ run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
+-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
++llvm = (Path(__import__('shutil').which('llvm-objcopy')).parent if __import__('shutil').which('brew') is None
++       else Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin')  # Linux: the toolchain's llvm-objcopy
+ late = OUT / 'NativeLegacyDisplay.late.o'
+ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
+ 
