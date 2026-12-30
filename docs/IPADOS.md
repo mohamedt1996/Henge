@@ -88,3 +88,6 @@ Stop sends SIGTERM; the engine flushes the Data disk and ends the VM.
 Without a GPU, backboardd draws with CoreAnimation's software renderer, and its asynchronous layers fail an assertion there
 (`push_surface: found != slist->end ()`): opening Files ended backboardd and SpringBoard with it. The boot disk's kernel starts
 backboardd with `CA_DISABLE_ASYNCHRONOUS=1` (`droidvm-ca-async-off.patch`); the boot argument `droidvm-ca-async=1` leaves them on.
+
+The system disks' driver took a disk offline for good when one read passed 1 second; a 6 second stall in the rig ended launchd.
+`0007-patient-reads.patch` lets a read wait 60 seconds (`ipados/linux/rig/stall.sh` holds the reads to test it).
