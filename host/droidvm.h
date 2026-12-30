@@ -1,6 +1,7 @@
 #ifndef HENGEVM_DROIDVM_H
 #define HENGEVM_DROIDVM_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* The iPadOS machine (experimental, Linux/Android with Gunyah only): DroidVM's crosvm layout, the board UniXNU-droidvm
@@ -17,11 +18,18 @@ typedef struct HvDroidvmConfig {
     uint64_t ram_mb;   /* the VM's RAM, the boot region and the window together (DroidVM's default 5120) */
     int ncpus;         /* 1..8 (DroidVM's default 4) */
     uint64_t data_gb;  /* the Data store's size when it is made (16) */
+    int screen_w, screen_h; /* the screen offered, in pixels (0: 1032x1376) */
 } HvDroidvmConfig;
 
 /* Runs the machine until the guest powers off, the VM fails or hv_droidvm_stop(). 0 when it ended normally, else a
    negative number with the reason in the log. */
 int hv_droidvm_run(const HvDroidvmConfig *cfg);
 void hv_droidvm_stop(void);
+
+/* The screen and its input, from any thread (android/vnc.c). */
+int hv_droidvm_frame(uint8_t **buf, size_t *cap, uint32_t *w, uint32_t *h, uint64_t *gen);
+void hv_droidvm_touch(int finger, int phase, int x, int y);
+void hv_droidvm_touch_frame(void);
+void hv_droidvm_key(int code, int down);
 
 #endif

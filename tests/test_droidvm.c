@@ -1,0 +1,201 @@
+/* The iPadOS machine's screen and touch devices (host/droidvm.c), driven through their registers as the board's drivers
+   (UniXNU-droidvm DroidVMVirtioGpu.cpp, DroidVMVirtioInput.c) do. No VM: the guest is this process. */
+#include "../host/droidvm.c"
+
+const uint8_t hv_droidvm_shim_start[1], hv_droidvm_shim_end[1], hv_droidvm_shim_params[1];
+
+static int bad;
+#define CHECK(c) do { if (!(c)) printf("FAIL line %d: %s\n", __LINE__, #c), bad++; } while (0)
+#define G(off) (WINDOW_PA + (off))
+static uint64_t W(int s) { return VIRTIO_BASE + VIRTIO_STRIDE * (uint64_t)s; }
+static uint32_t rd(int s, uint32_t o) { return (uint32_t)mmio(W(s) + o, 0, 0, 4); }
+static void wr(int s, uint32_t o, uint32_t v) { mmio(W(s) + o, v, 1, 4); }
+
+static void start(int s, int id, uint32_t qn, uint64_t at) {
+    CHECK(rd(s, 0) == 0x74726976 && rd(s, 4) == 2 && rd(s, 8) == (uint32_t)id);
+    wr(s, 0x70, 0);
+    CHECK(rd(s, 0x70) == 0);
+    wr(s, 0x70, 3);
+    wr(s, 0x14, 1);
+    CHECK(rd(s, 0x10) & 1);
+    wr(s, 0x24, 0), wr(s, 0x20, 2), wr(s, 0x24, 1), wr(s, 0x20, 1), wr(s, 0x70, 11);
+    CHECK(rd(s, 0x70) & 8);
+    for (uint32_t q = 0; q < 2; q++) {
+        uint32_t n = q ? 4 : qn;
+        uint64_t p = at + q * 0x4000;
+        memset(gptr(p, 0x4000), 0, 0x4000);
+        wr(s, 0x30, q);
+        CHECK(!rd(s, 0x44) && rd(s, 0x34) >= n);
+        wr(s, 0x38, n);
+        wr(s, 0x80, (uint32_t)p), wr(s, 0x84, 0), wr(s, 0x90, (uint32_t)p + 0x2000), wr(s, 0x94, 0);
+        wr(s, 0xa0, (uint32_t)p + 0x2800), wr(s, 0xa4, 0), wr(s, 0x44, 1);
+    }
+    wr(s, 0x70, 15);
+    CHECK((rd(s, 0x70) & 0x4f) == 15);
+}
+static void desc(uint64_t q, int i, uint64_t a, uint32_t l, uint16_t f, uint16_t n) {
+    uint8_t *d = gptr(q + 16 * i, 16);
+    memcpy(d, &a, 8), memcpy(d + 8, &l, 4), memcpy(d + 12, &f, 2), memcpy(d + 14, &n, 2);
+}
+
+#define GQ G(0x10000)
+static uint16_t gidx;
+static uint32_t gcmd(uint32_t type, const void *body, uint32_t len, uint32_t cap) {
+    uint8_t *rq = gptr(G(0x20000), 0x20000);
+    GpuHdr h = {.type = type, .flags = 1, .fence = 100u + gidx}, a;
+    memcpy(rq, &h, sizeof h), memcpy(rq + sizeof h, body, len);
+    desc(GQ, 0, G(0x20000), (uint32_t)sizeof h + len, 1, 1);
+    desc(GQ, 1, G(0x40000), cap, 2, 0);
+    volatile uint16_t *av = gptr(GQ + 0x2000, 2048), *us = gptr(GQ + 0x2800, 8);
+    av[2 + gidx % 512] = 0;
+    __atomic_store_n(&av[1], ++gidx, __ATOMIC_SEQ_CST);
+    wr(GPU_SLOT, 0x50, 0);
+    for (int i = 0; i < 5000 && __atomic_load_n(&us[1], __ATOMIC_SEQ_CST) != gidx; i++) usleep(1000);
+    CHECK(us[1] == gidx);
+    memcpy(&a, gptr(G(0x40000), 4096), sizeof a);
+    CHECK((a.flags & 1) && a.fence == h.fence);
+    return a.type;
+}
+
+static void gpu(void) {
+    enum { WW = 96, HH = 64 };
+    start(GPU_SLOT, 16, 512, GQ);
+    CHECK(rd(GPU_SLOT, 0x108) == 1);
+    uint8_t *an = gptr(G(0x40000), 4096);
+    CHECK(gcmd(0x100, "", 0, 4096) == 0x1101);
+    uint32_t m[6];
+    memcpy(m, an + 24, sizeof m);
+    CHECK(m[2] == 1032 && m[3] == 1376 && m[4] == 1);
+    CHECK(gcmd(0x10a, (uint32_t[2]){0, 0}, 8, 4096) == 0x1104);
+    uint8_t *t = an + 32 + 54, sum = 0;
+    for (int i = 0; i < 128; i++) sum += an[32 + i];
+    uint32_t across = (t[2] | (t[4] >> 4) << 8) + (t[3] | (t[4] & 15) << 8), down = (t[5] | (t[7] >> 4) << 8) + (t[6] | (t[7] & 15) << 8);
+    uint64_t clk = (uint64_t)(t[0] | t[1] << 8) * 10000;
+    CHECK(sum == 0 && (clk + (uint64_t)across * down / 2) / ((uint64_t)across * down) == 60);
+
+    CHECK(gcmd(0x101, (uint32_t[4]){7, 2, WW, HH}, 16, 24) == 0x1100);
+    CHECK(gcmd(0x101, (uint32_t[4]){7, 2, WW, HH}, 16, 24) == 0x1203); /* taken */
+    CHECK(gcmd(0x101, (uint32_t[4]){8, 2, 16384, 16384}, 16, 24) == 0x1201); /* too big */
+    /* backing in scattered pages, out of order */
+    struct { uint32_t id, count; Backing b[6]; } at = {7, 6};
+    for (int i = 0; i < 6; i++) at.b[i] = (Backing){G(0x100000 + (uint64_t)(5 - i) * 0x3000), 4096, 0};
+    for (uint32_t i = 0; i < WW * HH; i++) {
+        uint32_t o = i * 4, v = 0x00100000u + i * 7;
+        memcpy(gptr(at.b[o >> 12].addr + (o & 4095), 4), &v, 4);
+    }
+    CHECK(gcmd(0x106, &at, sizeof at, 24) == 0x1100);
+    struct { GpuRect r; uint64_t off; uint32_t id, pad; } tr = {{0, 0, WW, HH}, 0, 7, 0};
+    CHECK(gcmd(0x105, &tr, sizeof tr, 24) == 0x1100);
+    uint8_t *buf = NULL;
+    size_t cap = 0;
+    uint32_t w = 0, h = 0;
+    uint64_t gen = 0;
+    CHECK(hv_droidvm_frame(&buf, &cap, &w, &h, &gen) == -1);
+    struct { GpuRect r; uint32_t scanout, id; } sc = {{0, 0, WW, HH}, 0, 7};
+    CHECK(gcmd(0x103, &sc, sizeof sc, 24) == 0x1100);
+    struct { GpuRect r; uint32_t id, pad; } fl = {{0, 0, WW, HH}, 7, 0};
+    CHECK(gcmd(0x104, &fl, sizeof fl, 24) == 0x1100);
+    CHECK(hv_droidvm_frame(&buf, &cap, &w, &h, &gen) == 1 && w == WW && h == HH);
+    int wrong = 0;
+    for (uint32_t i = 0; i < WW * HH; i++) wrong += ((uint32_t *)buf)[i] != 0x00100000u + i * 7;
+    CHECK(!wrong);
+    CHECK(hv_droidvm_frame(&buf, &cap, &w, &h, &gen) == 0);
+    /* a part of it: one pixel block changes, the rest stays */
+    uint32_t red = 0x00ff0000, o = (10 * WW + 20) * 4;
+    memcpy(gptr(at.b[o >> 12].addr + (o & 4095), 4), &red, 4);
+    tr.r = (GpuRect){20, 10, 1, 1}, tr.off = o;
+    CHECK(gcmd(0x105, &tr, sizeof tr, 24) == 0x1100 && gcmd(0x104, &fl, sizeof fl, 24) == 0x1100);
+    CHECK(hv_droidvm_frame(&buf, &cap, &w, &h, &gen) == 1 && ((uint32_t *)buf)[10 * WW + 20] == red &&
+          ((uint32_t *)buf)[10 * WW + 21] == 0x00100000u + (10 * WW + 21) * 7);
+    /* what a broken guest could ask */
+    tr.r = (GpuRect){0xffffffff, 0, 2, 1};
+    CHECK(gcmd(0x105, &tr, sizeof tr, 24) == 0x1205);
+    tr.r = (GpuRect){0, 0, WW, HH}, tr.off = 0xffffffffffffff00ull;
+    CHECK(gcmd(0x105, &tr, sizeof tr, 24) == 0x1205);
+    at.count = 0x10000000;
+    CHECK(gcmd(0x106, &at, sizeof at, 24) == 0x1205);
+    at.count = 6, at.b[0].addr = 0x1000;
+    CHECK(gcmd(0x106, &at, sizeof at, 24) == 0x1100);
+    tr.off = 0;
+    CHECK(gcmd(0x105, &tr, sizeof tr, 24) == 0x1205);
+    CHECK(gcmd(0x10c, "", 0, 24) == 0x1200); /* blobs are not offered */
+    CHECK(gcmd(0x102, (uint32_t[2]){7, 0}, 8, 24) == 0x1100 && res_bytes == 0);
+    CHECK(hv_droidvm_frame(&buf, &cap, &w, &h, &gen) == -1);
+    /* the kernel's driver resets what the firmware left */
+    CHECK(gcmd(0x101, (uint32_t[4]){9, 2, WW, HH}, 16, 24) == 0x1100);
+    gidx = 0;
+    start(GPU_SLOT, 16, 512, GQ);
+    CHECK(res_bytes == 0 && gcmd(0x101, (uint32_t[4]){9, 2, WW, HH}, 16, 24) == 0x1100);
+}
+
+typedef struct { uint16_t type, code; int32_t value; } Ev;
+static unsigned cfg(int s, uint8_t sel, uint8_t sub, uint8_t *out) {
+    mmio(W(s) + 0x100, sel, 1, 1), mmio(W(s) + 0x101, sub, 1, 1);
+    unsigned n = (uint8_t)mmio(W(s) + 0x102, 0, 0, 1);
+    for (unsigned i = 0; i < n; i++) out[i] = (uint8_t)mmio(W(s) + 0x108 + i, 0, 0, 1);
+    return n;
+}
+static void post(int s, uint64_t q, uint64_t ev, int n) {
+    volatile uint16_t *av = gptr(q + 0x2000, 1024);
+    uint16_t i = av[1];
+    for (int k = 0; k < n; k++, i++) desc(q, i % 64, ev + (i % 64) * 8, 8, 2, 0), av[2 + i % 64] = i % 64;
+    __atomic_store_n(&av[1], i, __ATOMIC_SEQ_CST);
+    wr(s, 0x50, 0);
+}
+static int is(uint64_t ev, unsigned i, int t, int c, int v) {
+    Ev e;
+    memcpy(&e, gptr(ev + (i % 64) * 8, 8), 8);
+    if (e.type == t && e.code == c && e.value == v) return 1;
+    printf("event %u: %d %d %d, not %d %d %d\n", i, e.type, e.code, e.value, t, c, v);
+    return 0;
+}
+
+static void input(void) {
+    uint8_t b[64] = {0};
+    CHECK(cfg(TOUCH_SLOT, 0x10, 0, b) == 1 && b[0] == 2);
+    unsigned n = cfg(TOUCH_SLOT, 0x11, 3, b);
+    CHECK(n > 0x39 / 8 && (b[0x35 / 8] >> (0x35 % 8) & 1) && (b[0x36 / 8] >> (0x36 % 8) & 1));
+    int32_t max;
+    CHECK(cfg(TOUCH_SLOT, 0x12, 0x35, b) == 20 && (memcpy(&max, b + 4, 4), max == 32767));
+    CHECK(cfg(TOUCH_SLOT, 0x12, 0, b) == 0);
+    CHECK(cfg(KEY_SLOT, 0x11, 3, b) == 0 && cfg(KEY_SLOT, 0x10, 0, b) == 0);
+    CHECK(cfg(KEY_SLOT, 0x11, 1, b) == 16 && (b[30 / 8] >> (30 % 8) & 1) && (b[28 / 8] >> (28 % 8) & 1));
+
+    uint64_t q = G(0x200000), ev = G(0x210000);
+    start(TOUCH_SLOT, 18, 64, q);
+    post(TOUCH_SLOT, q, ev, 64);
+    volatile uint16_t *us = gptr(q + 0x2800, 8);
+    hv_droidvm_touch(0, 0, 100, 200), hv_droidvm_touch_frame();
+    CHECK(us[1] == 6 && is(ev, 0, 3, 0x2f, 0) && is(ev, 1, 3, 0x39, 1) && is(ev, 2, 3, 0x35, 100) && is(ev, 3, 3, 0x36, 200) &&
+          is(ev, 4, 1, 0x14a, 1) && is(ev, 5, 0, 0, 0));
+    hv_droidvm_touch(0, 1, 100, 300), hv_droidvm_touch_frame();
+    CHECK(us[1] == 9 && is(ev, 7, 3, 0x36, 300));
+    hv_droidvm_touch_frame();
+    CHECK(us[1] == 9); /* nothing new */
+    /* the guest has given no buffers back: moves wait, and the last place and the lift arrive once it does */
+    for (int i = 0; i < 100; i++) hv_droidvm_touch(0, 1, 1000 + i, 300), hv_droidvm_touch_frame();
+    CHECK(us[1] <= 64);
+    hv_droidvm_touch(0, 2, 0, 0), hv_droidvm_touch_frame();
+    uint16_t before = us[1];
+    post(TOUCH_SLOT, q, ev, before);
+    CHECK(us[1] > before && is(ev, us[1] - 1u, 0, 0, 0) && is(ev, us[1] - 2u, 1, 0x14a, 0) && is(ev, us[1] - 3u, 3, 0x39, -1));
+
+    q = G(0x220000), ev = G(0x230000);
+    start(KEY_SLOT, 18, 64, q);
+    post(KEY_SLOT, q, ev, 64);
+    us = gptr(q + 0x2800, 8);
+    hv_droidvm_key(30, 1), hv_droidvm_key(30, 0), hv_droidvm_key(500, 1);
+    CHECK(us[1] == 4 && is(ev, 0, 1, 30, 1) && is(ev, 1, 0, 0, 0) && is(ev, 2, 1, 30, 0));
+}
+
+int main(void) {
+    for (int i = 0; i < NSPI; i++) irq_fd[i] = -1;
+    win_size = 16u << 20;
+    win = calloc(1, win_size);
+    CHECK(gpu_open() == 0);
+    input_open();
+    gpu();
+    input();
+    printf(bad ? "test_droidvm: %d failed\n" : "test_droidvm: ok\n", bad);
+    return bad != 0;
+}

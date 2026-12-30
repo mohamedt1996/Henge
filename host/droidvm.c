@@ -14,9 +14,9 @@
    ports, the PL011 (the console), the PL031 clock and ten virtio-mmio windows are answered here from MMIO exits.
    Interrupts reach the guest through one Gunyah doorbell per SPI (an irqfd each), as in Henge's Mac path.
 
-   First stage (this file): the disks (virtio-blk on virtio-mmio) and the serial console, so the boot runs from the
-   firmware through UniXNU.efi and DarwinBoot to the kernel and shows in the log. Not yet: the display (virtio-gpu),
-   touch (virtio-input), the network, sound, and the GPU's native context. */
+   Here: the disks (virtio-blk), the serial console to the log, the screen (virtio-gpu's 2D commands, which iPadOS draws on
+   the CPU for), a touch screen and a keyboard (virtio-input), all on virtio-mmio. Not yet: the network, sound, and the
+   GPU's native context. */
 #include "droidvm.h"
 
 #include <errno.h>
@@ -209,7 +209,8 @@ typedef struct {
     const char *name;
     uint64_t features, driver_features, sectors;
     uint32_t dfsel, gfsel, qsel, status, isr, gen;
-    Vq q[1];
+    uint32_t qmax;
+    Vq q[2];
     uint8_t config[64];
 } Vdev;
 static Vdev vdev[NVIRTIO];
@@ -343,8 +344,490 @@ static void vq_process(Vdev *d) {
     }
 }
 
+/* ---- the queues of the devices below (the disks keep vq_process) ---- */
+
+/* The next chain the guest offered: its head, its segments in seg (*n of them, -1 for a broken one). 0 when there is none. */
+static int vq_pop(Vdev *d, Vq *q, uint16_t *head, Seg *seg, int max, int *n) {
+    if (!q->ready || !q->num || !(d->status & 4)) return 0;
+    uint16_t *avail = gptr(q->avail, 4 + 2ull * q->num);
+    if (!avail || !gptr(q->used, 4 + 8ull * q->num)) return 0;
+    if (q->last_avail == __atomic_load_n(&avail[1], __ATOMIC_ACQUIRE)) return 0;
+    *head = __atomic_load_n(&avail[2 + q->last_avail % q->num], __ATOMIC_RELAXED);
+    q->last_avail++;
+    *n = chain(d, q, *head, seg, max);
+    return 1;
+}
+static unsigned vq_waiting(Vdev *d, Vq *q) {
+    if (!q->ready || !q->num || !(d->status & 4)) return 0;
+    uint16_t *avail = gptr(q->avail, 4 + 2ull * q->num);
+    return avail ? (uint16_t)(__atomic_load_n(&avail[1], __ATOMIC_ACQUIRE) - q->last_avail) : 0;
+}
+static void vq_push(Vq *q, uint16_t head, uint32_t len) {
+    uint8_t *used = gptr(q->used, 4 + 8ull * q->num);
+    if (!used) return;
+    uint16_t uidx;
+    memcpy(&uidx, used + 2, 2);
+    uint32_t elem[2] = {head, len};
+    memcpy(used + 4 + 8ull * (uidx % q->num), elem, 8);
+    __atomic_store_n((uint16_t *)(used + 2), (uint16_t)(uidx + 1), __ATOMIC_SEQ_CST);
+}
+/* The interrupt, unless the driver polls (VIRTQ_AVAIL_F_NO_INTERRUPT, as the board's GPU driver mostly does). */
+static void vq_interrupt(Vdev *d, Vq *q) {
+    uint16_t *avail = gptr(q->avail, 4);
+    d->isr |= 1;
+    if (avail && !(__atomic_load_n(&avail[0], __ATOMIC_SEQ_CST) & 1)) raise_spi(VIRTIO_SPI0 + d->slot);
+}
+
+/* ---- virtio-gpu, 2D: the screen ----
+   The firmware's GOP and the board's display driver (DroidVMVirtioGpuDisplay.cpp) both speak the plain 2D commands; the board
+   takes them when neither RESOURCE_BLOB nor VIRGL is offered. One thread runs the control queue, since a whole frame's copy is
+   too long for a vCPU's exit. dev_mu guards the registers and rings, disp_mu the pictures; only that thread makes, fills and
+   frees resources. */
+#define GPU_SLOT 4
+#define GPU_QMAX 512               /* the board's driver takes 512 or stops */
+#define GPU_MAX_RES 64
+#define GPU_MAX_BYTES (256ull << 20) /* all resources together */
+typedef struct { uint64_t addr; uint32_t len, pad; } Backing;
+typedef struct {
+    uint32_t id, format, w, h, nback;
+    uint8_t *px;
+    Backing *back;
+    uint64_t back_len;
+} Res;
+static Res res[GPU_MAX_RES];
+static uint64_t res_bytes;
+static pthread_mutex_t disp_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gpu_kick = PTHREAD_COND_INITIALIZER, gpu_idle = PTHREAD_COND_INITIALIZER;
+static int gpu_busy, gpu_reset_req;
+static uint32_t screen_w = 1032, screen_h = 1376;
+static uint32_t front_id, front_x, front_y, front_w, front_h; /* scanout 0: a rectangle of a resource (front_id 0: none) */
+static uint64_t front_gen;
+
+typedef struct { uint32_t type, flags; uint64_t fence; uint32_t ctx; uint8_t ring, pad[3]; } GpuHdr;
+typedef struct { uint32_t x, y, w, h; } GpuRect;
+
+static Res *res_find(uint32_t id) {
+    if (id)
+        for (int i = 0; i < GPU_MAX_RES; i++)
+            if (res[i].id == id) return &res[i];
+    return NULL;
+}
+static void res_free(Res *r) {
+    pthread_mutex_lock(&disp_mu);
+    if (front_id == r->id) front_id = 0, front_gen++;
+    free(r->px), free(r->back);
+    res_bytes -= (uint64_t)r->w * r->h * 4;
+    memset(r, 0, sizeof *r);
+    pthread_mutex_unlock(&disp_mu);
+}
+/* len bytes at `off` of the resource's guest pages; *seg and *base remember the place, for the row after. */
+static int back_read(const Res *r, uint64_t off, uint8_t *to, uint64_t len, uint32_t *seg, uint64_t *base) {
+    if (off < *base) *seg = 0, *base = 0;
+    while (len) {
+        while (*seg < r->nback && off >= *base + r->back[*seg].len) *base += r->back[*seg].len, ++*seg;
+        if (*seg >= r->nback) return -1;
+        uint64_t in = off - *base, take = r->back[*seg].len - in;
+        if (take > len) take = len;
+        const uint8_t *p = gptr(r->back[*seg].addr + in, take);
+        if (!p) return -1;
+        memcpy(to, p, take);
+        to += take, off += take, len -= take;
+    }
+    return 0;
+}
+
+static void edid_make(uint8_t e[128]) {
+    static const uint8_t head[54] = {0, 255, 255, 255, 255, 255, 255, 0, 0x21, 0x0e, 1, 0, 0, 0, 0, 0, 1, 34, 1, 4, 0xa5, 20, 26, 120, 6};
+    memset(e, 0, 128);
+    memcpy(e, head, sizeof head);
+    for (int i = 38; i < 54; i++) e[i] = 1; /* no standard timings */
+    uint32_t hb = 80, vb = 30;
+    uint64_t clk = (uint64_t)(screen_w + hb) * (screen_h + vb) * 60 / 10000;
+    if (clk > 65535) clk = 65535;
+    uint8_t *t = e + 54;
+    t[0] = (uint8_t)clk, t[1] = (uint8_t)(clk >> 8);
+    t[2] = (uint8_t)screen_w, t[3] = (uint8_t)hb, t[4] = (uint8_t)((screen_w >> 8 & 15) << 4 | hb >> 8);
+    t[5] = (uint8_t)screen_h, t[6] = (uint8_t)vb, t[7] = (uint8_t)((screen_h >> 8 & 15) << 4 | vb >> 8);
+    t[8] = 8, t[9] = 32, t[10] = 0x36, t[17] = 0x1e;
+    for (int i = 72; i < 126; i += 18) e[i + 3] = 0x10; /* unused descriptors */
+    uint8_t sum = 0;
+    for (int i = 0; i < 127; i++) sum = (uint8_t)(sum + e[i]);
+    e[127] = (uint8_t)-sum;
+}
+
+/* One control command: `in` (len bytes) answered in out (cap bytes, at least a header); the answer's length. */
+static uint32_t gpu_command(const uint8_t *in, uint64_t len, uint8_t *out, uint32_t cap) {
+    GpuHdr h, *o = (GpuHdr *)out;
+    memcpy(&h, in, sizeof h);
+    memset(out, 0, cap);
+    uint32_t type = 0x1100, n = sizeof h; /* OK_NODATA */
+    union {
+        struct { uint32_t id, format, w, h; } create;
+        struct { uint32_t id, count; } attach;
+        struct { GpuRect r; uint32_t scanout, id; } scanout;
+        struct { GpuRect r; uint32_t id, pad; } flush;
+        struct { GpuRect r; uint64_t off; uint32_t id, pad; } transfer;
+    } c;
+    memset(&c, 0, sizeof c);
+    memcpy(&c, in + sizeof h, len - sizeof h < sizeof c ? len - sizeof h : sizeof c);
+    Res *r;
+    switch (h.type) {
+    case 0x100: { /* GET_DISPLAY_INFO: 16 scanouts, the first there */
+        uint32_t m[6] = {0, 0, screen_w, screen_h, 1, 0};
+        if (cap < sizeof h + 16 * sizeof m) { type = 0x1200; break; }
+        memcpy(out + sizeof h, m, sizeof m);
+        type = 0x1101, n = sizeof h + 16 * sizeof m;
+        break;
+    }
+    case 0x101: { /* RESOURCE_CREATE_2D */
+        uint64_t bytes = (uint64_t)c.create.w * c.create.h * 4;
+        int known = (c.create.format >= 1 && c.create.format <= 4) || c.create.format == 67 || c.create.format == 68 ||
+                    c.create.format == 121 || c.create.format == 134;
+        if (!c.create.id || res_find(c.create.id)) { type = 0x1203; break; }
+        if (!known || !c.create.w || !c.create.h || c.create.w > 16384 || c.create.h > 16384) { type = 0x1205; break; }
+        r = NULL;
+        for (int i = 0; i < GPU_MAX_RES && !r; i++)
+            if (!res[i].id) r = &res[i];
+        if (!r || res_bytes + bytes > GPU_MAX_BYTES) { type = 0x1201; break; }
+        uint8_t *px = calloc(1, bytes);
+        if (!px) { type = 0x1201; break; }
+        pthread_mutex_lock(&disp_mu);
+        *r = (Res){.id = c.create.id, .format = c.create.format, .w = c.create.w, .h = c.create.h, .px = px};
+        res_bytes += bytes;
+        pthread_mutex_unlock(&disp_mu);
+        break;
+    }
+    case 0x102: /* RESOURCE_UNREF */
+        if (!(r = res_find(c.attach.id))) { type = 0x1203; break; }
+        res_free(r);
+        break;
+    case 0x106: { /* RESOURCE_ATTACH_BACKING */
+        if (!(r = res_find(c.attach.id))) { type = 0x1203; break; }
+        uint64_t want = (uint64_t)c.attach.count * sizeof(Backing);
+        if (!c.attach.count || len < sizeof h + 8 + want) { type = 0x1205; break; }
+        Backing *b = malloc(want);
+        if (!b) { type = 0x1201; break; }
+        memcpy(b, in + sizeof h + 8, want);
+        free(r->back);
+        r->back = b, r->nback = c.attach.count, r->back_len = 0;
+        for (uint32_t i = 0; i < r->nback; i++) r->back_len += b[i].len;
+        break;
+    }
+    case 0x107: /* RESOURCE_DETACH_BACKING */
+        if (!(r = res_find(c.attach.id))) { type = 0x1203; break; }
+        free(r->back);
+        r->back = NULL, r->nback = 0, r->back_len = 0;
+        break;
+    case 0x103: /* SET_SCANOUT */
+        if (c.scanout.scanout) { type = 0x1202; break; }
+        r = res_find(c.scanout.id);
+        if (c.scanout.id && !r) { type = 0x1203; break; }
+        if (r && (!c.scanout.r.w || !c.scanout.r.h || (uint64_t)c.scanout.r.x + c.scanout.r.w > r->w ||
+                  (uint64_t)c.scanout.r.y + c.scanout.r.h > r->h)) { type = 0x1205; break; }
+        pthread_mutex_lock(&disp_mu);
+        if (r && (front_w != c.scanout.r.w || front_h != c.scanout.r.h || !front_id))
+            say("screen: %ux%u", c.scanout.r.w, c.scanout.r.h);
+        front_id = c.scanout.id, front_x = c.scanout.r.x, front_y = c.scanout.r.y;
+        front_w = c.scanout.r.w, front_h = c.scanout.r.h, front_gen++;
+        pthread_mutex_unlock(&disp_mu);
+        break;
+    case 0x105: { /* TRANSFER_TO_HOST_2D */
+        if (!(r = res_find(c.transfer.id))) { type = 0x1203; break; }
+        GpuRect t = c.transfer.r;
+        if ((uint64_t)t.x + t.w > r->w || (uint64_t)t.y + t.h > r->h || !r->back) { type = 0x1205; break; }
+        uint32_t seg = 0;
+        uint64_t base = 0, stride = (uint64_t)r->w * 4;
+        pthread_mutex_lock(&disp_mu);
+        if (t.x == 0 && t.w == r->w) {
+            if (t.h && back_read(r, c.transfer.off, r->px + t.y * stride, stride * t.h, &seg, &base)) type = 0x1205;
+        } else {
+            for (uint32_t y = 0; y < t.h && type == 0x1100; y++)
+                if (back_read(r, c.transfer.off + y * stride, r->px + (t.y + y) * stride + t.x * 4ull, t.w * 4ull, &seg, &base)) type = 0x1205;
+        }
+        pthread_mutex_unlock(&disp_mu);
+        break;
+    }
+    case 0x104: { /* RESOURCE_FLUSH */
+        static uint64_t frames;
+        if (!(r = res_find(c.flush.id))) { type = 0x1203; break; }
+        pthread_mutex_lock(&disp_mu);
+        if (r->id == front_id) front_gen++;
+        pthread_mutex_unlock(&disp_mu);
+        if (++frames == 1 || frames % 1000 == 0) say("screen: %llu frames", (unsigned long long)frames);
+        break;
+    }
+    case 0x10a: { /* GET_EDID */
+        uint32_t size = 128;
+        if (c.create.id) { type = 0x1202; break; }
+        if (cap < sizeof h + 8 + 1024) { type = 0x1200; break; }
+        memcpy(out + sizeof h, &size, 4);
+        edid_make(out + sizeof h + 8);
+        type = 0x1104, n = sizeof h + 8 + 1024;
+        break;
+    }
+    default: {
+        static int said;
+        if (said++ < 8) say("virtio-gpu: command %#x is not offered", h.type);
+        type = 0x1200;
+    }
+    }
+    o->type = type;
+    if (h.flags & 1) o->flags = h.flags & 3, o->fence = h.fence, o->ring = h.ring;
+    o->ctx = h.ctx;
+    return n;
+}
+
+static void gpu_forget(void) { /* a reset: every resource is gone */
+    for (int i = 0; i < GPU_MAX_RES; i++)
+        if (res[i].id) res_free(&res[i]);
+}
+
+static void *gpu_thread(void *arg) {
+    Vdev *d = arg;
+    static Seg seg[64];
+    static uint8_t out[4096] __attribute__((aligned(8)));
+    uint8_t *in = NULL;
+    uint64_t in_cap = 0;
+    pthread_mutex_lock(&dev_mu);
+    for (;;) {
+        uint16_t head;
+        int n;
+        if (gpu_reset_req) {
+            gpu_forget();
+            gpu_reset_req = 0;
+            pthread_cond_broadcast(&gpu_idle);
+        }
+        if (!vq_pop(d, &d->q[0], &head, seg, 64, &n)) {
+            pthread_cond_wait(&gpu_kick, &dev_mu);
+            continue;
+        }
+        gpu_busy = 1;
+        pthread_mutex_unlock(&dev_mu);
+        uint32_t len = 0;
+        uint64_t rd = n > 0 ? chain_bytes(seg, n, 0) : 0, wr = n > 0 ? chain_bytes(seg, n, 1) : 0;
+        if (rd >= sizeof(GpuHdr) && rd <= (4u << 20) && wr >= sizeof(GpuHdr)) {
+            if (rd > in_cap) {
+                free(in);
+                in = malloc(rd);
+                in_cap = in ? rd : 0;
+            }
+            if (in && chain_copy(seg, n, 0, 0, in, rd) == rd) {
+                len = gpu_command(in, rd, out, wr < sizeof out ? (uint32_t)wr : (uint32_t)sizeof out);
+                len = chain_copy(seg, n, 1, 0, out, len);
+            }
+        }
+        if (!len) say("virtio-gpu: a broken command (head %u)", head);
+        pthread_mutex_lock(&dev_mu);
+        vq_push(&d->q[0], head, len);
+        vq_interrupt(d, &d->q[0]);
+        gpu_busy = 0;
+        pthread_cond_broadcast(&gpu_idle);
+    }
+    return NULL;
+}
+
+/* The cursor queue: iPadOS draws its own pointer; answered and left. */
+static void gpu_cursor(Vdev *d) {
+    Seg seg[8];
+    uint16_t head;
+    int n, any = 0;
+    while (vq_pop(d, &d->q[1], &head, seg, 8, &n)) {
+        GpuHdr h = {0};
+        uint32_t len = 0;
+        if (n > 0 && chain_copy(seg, n, 0, 0, &h, sizeof h) == sizeof h) {
+            h.type = 0x1100;
+            len = chain_copy(seg, n, 1, 0, &h, sizeof h);
+        }
+        vq_push(&d->q[1], head, len);
+        any = 1;
+    }
+    if (any) vq_interrupt(d, &d->q[1]);
+}
+
+static int gpu_open(void) {
+    Vdev *d = &vdev[GPU_SLOT];
+    d->slot = GPU_SLOT, d->name = "virtio-gpu", d->device_id = 16, d->qmax = GPU_QMAX, d->fd = -1;
+    d->features = VIRTIO_F_VERSION_1 | 2 /* EDID */;
+    uint32_t cfg[4] = {0, 0, 1, 0}; /* events, scanouts, capsets */
+    memcpy(d->config, cfg, sizeof cfg);
+    pthread_t t;
+    if (pthread_create(&t, NULL, gpu_thread, d)) return -1;
+    pthread_detach(t);
+    return 0;
+}
+
+/* The screen for a viewer: copied to *buf (grown as needed) when it is newer than *gen. 1 copied, 0 no change, -1 no screen yet. */
+int hv_droidvm_frame(uint8_t **buf, size_t *cap, uint32_t *w, uint32_t *h, uint64_t *gen) {
+    int rc = -1;
+    pthread_mutex_lock(&disp_mu);
+    Res *r = res_find(front_id);
+    if (r) {
+        *w = front_w, *h = front_h;
+        size_t row = (size_t)front_w * 4, need = row * front_h;
+        if (*gen == front_gen && *buf) rc = 0;
+        else {
+            if (*cap < need) {
+                uint8_t *nb = realloc(*buf, need);
+                if (nb) *buf = nb, *cap = need;
+            }
+            if (*cap >= need) {
+                for (uint32_t y = 0; y < front_h; y++)
+                    memcpy(*buf + y * row, r->px + ((size_t)(front_y + y) * r->w + front_x) * 4, row);
+                if (r->format == 67 || r->format == 68 || r->format == 121 || r->format == 134) /* RGB order: to BGR */
+                    for (size_t i = 0; i < need; i += 4) {
+                        uint8_t t = (*buf)[i];
+                        (*buf)[i] = (*buf)[i + 2], (*buf)[i + 2] = t;
+                    }
+                *gen = front_gen;
+                rc = 1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&disp_mu);
+    return rc;
+}
+
+/* ---- virtio-input: the touch screen and a keyboard ----
+   As DroidVMVirtioInput.c recognises them: a direct multi-touch screen (protocol B) and a keyboard with A and Enter. */
+#define TOUCH_SLOT 5
+#define KEY_SLOT 6
+#define FINGERS 10
+#define TOUCH_MAX 32767
+enum { EV_SYN, EV_KEY, EV_ABS = 3, BTN_TOUCH = 0x14a, ABS_MT_SLOT = 0x2f, ABS_MT_X = 0x35, ABS_MT_Y = 0x36, ABS_MT_ID = 0x39 };
+typedef struct { int32_t id, x, y; } Finger;               /* id -1: up */
+static Finger finger_want[FINGERS], finger_sent[FINGERS]; /* where the fingers are, and where the guest was told they are */
+static int32_t finger_next = 1;
+static int touch_down_sent;
+static struct { uint16_t code; uint8_t down; } keyq[64];
+static unsigned keyq_in, keyq_out;
+
+static void input_select(Vdev *d) {
+    uint8_t sel = d->config[0], sub = d->config[1], *u = d->config + 8;
+    unsigned n = 0;
+    int touch = d->slot == TOUCH_SLOT;
+    memset(d->config + 2, 0, sizeof d->config - 2);
+#define BIT(b) (u[(b) / 8] |= (uint8_t)(1u << ((b) % 8)), n = n > (b) / 8 + 1 ? n : (b) / 8 + 1)
+    if (sel == 1) n = (unsigned)snprintf((char *)u, 32, "%s", touch ? "Henge touch screen" : "Henge keyboard");
+    else if (sel == 3) { uint16_t ids[4] = {6, 0x1af4, touch ? 1 : 2, 1}; memcpy(u, ids, n = sizeof ids); }
+    else if (sel == 0x10 && touch) BIT(1u); /* INPUT_PROP_DIRECT */
+    else if (sel == 0x11 && touch && sub == EV_KEY) BIT(BTN_TOUCH);
+    else if (sel == 0x11 && touch && sub == EV_ABS) { BIT(ABS_MT_SLOT); BIT(ABS_MT_X); BIT(ABS_MT_Y); BIT(ABS_MT_ID); }
+    else if (sel == 0x11 && !touch && sub == EV_KEY) for (unsigned k = 1; k < 128; k++) BIT(k);
+    else if (sel == 0x12 && touch) {
+        int32_t max = sub == ABS_MT_X || sub == ABS_MT_Y ? TOUCH_MAX : sub == ABS_MT_SLOT ? FINGERS - 1 : sub == ABS_MT_ID ? 65535 : 0;
+        if (max) { memcpy(u + 4, &max, 4); n = 20; }
+    }
+#undef BIT
+    d->config[2] = (uint8_t)n;
+}
+
+static void input_event(Vdev *d, uint16_t type, uint16_t code, int32_t value) {
+    struct { uint16_t type, code; int32_t value; } e = {type, code, value};
+    Seg seg[4];
+    uint16_t head;
+    int n;
+    if (!vq_pop(d, &d->q[0], &head, seg, 4, &n)) return;
+    vq_push(&d->q[0], head, n > 0 ? chain_copy(seg, n, 1, 0, &e, sizeof e) : 0);
+}
+
+/* What the guest has not been told yet, as far as it has buffers for it; the rest goes when it returns some. dev_mu held. */
+static void touch_flush(void) {
+    Vdev *d = &vdev[TOUCH_SLOT];
+    int changed = 0, down = 0, need = 2;
+    for (int i = 0; i < FINGERS; i++) {
+        changed += memcmp(&finger_want[i], &finger_sent[i], sizeof(Finger)) != 0;
+        down += finger_want[i].id >= 0;
+    }
+    need += 4 * changed;
+    if (!changed || vq_waiting(d, &d->q[0]) < (unsigned)need) return;
+    for (int i = 0; i < FINGERS; i++) {
+        Finger *w = &finger_want[i], *s = &finger_sent[i];
+        if (!memcmp(w, s, sizeof *w)) continue;
+        input_event(d, EV_ABS, ABS_MT_SLOT, i);
+        if (w->id != s->id) input_event(d, EV_ABS, ABS_MT_ID, w->id);
+        if (w->id >= 0) {
+            if (w->id != s->id || w->x != s->x) input_event(d, EV_ABS, ABS_MT_X, w->x);
+            if (w->id != s->id || w->y != s->y) input_event(d, EV_ABS, ABS_MT_Y, w->y);
+        }
+        *s = *w;
+    }
+    if (!!down != touch_down_sent) input_event(d, EV_KEY, BTN_TOUCH, touch_down_sent = !!down);
+    input_event(d, EV_SYN, 0, 0);
+    vq_interrupt(d, &d->q[0]);
+}
+static void key_flush(void) {
+    Vdev *d = &vdev[KEY_SLOT];
+    int any = 0;
+    while (keyq_out != keyq_in && vq_waiting(d, &d->q[0]) >= 2) {
+        input_event(d, EV_KEY, keyq[keyq_out % 64].code, keyq[keyq_out % 64].down);
+        input_event(d, EV_SYN, 0, 0);
+        keyq_out++, any = 1;
+    }
+    if (any) vq_interrupt(d, &d->q[0]);
+}
+static void input_reset(Vdev *d) {
+    if (d->slot == TOUCH_SLOT) {
+        for (int i = 0; i < FINGERS; i++) finger_sent[i] = (Finger){-1, 0, 0};
+        touch_down_sent = 0;
+    } else keyq_out = keyq_in;
+}
+static void input_open(void) {
+    for (int s = TOUCH_SLOT; s <= KEY_SLOT; s++) {
+        Vdev *d = &vdev[s];
+        d->slot = s, d->device_id = 18, d->qmax = 64, d->fd = -1, d->features = VIRTIO_F_VERSION_1;
+        d->name = s == TOUCH_SLOT ? "touch" : "keyboard";
+        input_reset(d);
+    }
+    for (int i = 0; i < FINGERS; i++) finger_want[i] = (Finger){-1, 0, 0};
+}
+
+/* A finger, 0..32767 across and down the screen; phase 0 down, 1 moved, 2 up. Told to the guest at hv_droidvm_touch_frame. */
+void hv_droidvm_touch(int finger, int phase, int x, int y) {
+    if (finger < 0 || finger >= FINGERS) return;
+    x = x < 0 ? 0 : x > TOUCH_MAX ? TOUCH_MAX : x, y = y < 0 ? 0 : y > TOUCH_MAX ? TOUCH_MAX : y;
+    pthread_mutex_lock(&dev_mu);
+    Finger *f = &finger_want[finger];
+    if (phase == 2) *f = (Finger){-1, 0, 0};
+    else if (phase == 0) *f = (Finger){finger_next++ & 0xffff, x, y};
+    else if (f->id >= 0) f->x = x, f->y = y;
+    pthread_mutex_unlock(&dev_mu);
+}
+void hv_droidvm_touch_frame(void) {
+    pthread_mutex_lock(&dev_mu);
+    touch_flush();
+    pthread_mutex_unlock(&dev_mu);
+}
+void hv_droidvm_key(int code, int down) { /* a Linux input code */
+    if (code < 1 || code > 127) return;
+    pthread_mutex_lock(&dev_mu);
+    if (keyq_in - keyq_out < 64) keyq[keyq_in % 64].code = (uint16_t)code, keyq[keyq_in % 64].down = down != 0, keyq_in++;
+    key_flush();
+    pthread_mutex_unlock(&dev_mu);
+}
+
+/* A doorbell of queue `n`; dev_mu held. */
+static void vq_notify(Vdev *d, uint32_t n) {
+    if (d->device_id == 2 && n == 0) vq_process(d);
+    else if (d->device_id == 16 && n == 0) pthread_cond_signal(&gpu_kick);
+    else if (d->device_id == 16 && n == 1) gpu_cursor(d);
+    else if (d->slot == TOUCH_SLOT && n == 0) touch_flush();
+    else if (d->slot == KEY_SLOT && n == 0) key_flush();
+}
+static void dev_reset(Vdev *d) {
+    d->status = 0;
+    if (d->device_id == 16) { /* the command it runs ends first: its answer goes to the old rings */
+        gpu_reset_req = 1;
+        pthread_cond_signal(&gpu_kick);
+        while (gpu_busy || gpu_reset_req) pthread_cond_wait(&gpu_idle, &dev_mu);
+    }
+    if (d->device_id == 18) input_reset(d);
+    memset(d->q, 0, sizeof d->q);
+    d->isr = 0;
+    d->driver_features = 0;
+}
+
 static uint64_t virtio_rw(Vdev *d, uint64_t off, uint64_t v, int wr) {
-    Vq *q = d->qsel == 0 ? &d->q[0] : NULL;
+    Vq *q = d->qsel < (d->device_id == 2 ? 1u : 2u) ? &d->q[d->qsel] : NULL;
     if (!wr) {
         switch (off) {
         case 0x000: return 0x74726976;          /* "virt" */
@@ -352,7 +835,7 @@ static uint64_t virtio_rw(Vdev *d, uint64_t off, uint64_t v, int wr) {
         case 0x008: return (uint32_t)d->device_id;
         case 0x00c: return 0x554d4551;          /* the vendor crosvm and QEMU report */
         case 0x010: return d->dfsel < 2 ? (uint32_t)(d->features >> (32 * d->dfsel)) : 0;
-        case 0x034: return q ? QMAX : 0;
+        case 0x034: return q ? d->qmax : 0;
         case 0x044: return q ? q->ready : 0;
         case 0x060: return d->isr;
         case 0x070: return d->status;
@@ -378,17 +861,13 @@ static uint64_t virtio_rw(Vdev *d, uint64_t off, uint64_t v, int wr) {
         break;
     case 0x024: d->gfsel = (uint32_t)v; break;
     case 0x030: d->qsel = (uint32_t)v; break;
-    case 0x038: if (q && v && v <= QMAX && !(v & (v - 1))) q->num = (uint32_t)v; break;
+    case 0x038: if (q && v && v <= d->qmax && !(v & (v - 1))) q->num = (uint32_t)v; break;
     case 0x044: if (q) { q->ready = v & 1; if (!q->ready) q->last_avail = 0; } break;
-    case 0x050: if (v == 0 && (d->status & 4)) vq_process(d); break;
+    case 0x050: if (d->status & 4) vq_notify(d, (uint32_t)v); break;
     case 0x064: d->isr &= ~(uint32_t)v; break;
     case 0x070:
         d->status = (uint32_t)v;
-        if (v == 0) { /* reset */
-            memset(d->q, 0, sizeof d->q);
-            d->isr = 0;
-            d->driver_features = 0;
-        }
+        if (v == 0) dev_reset(d);
         break;
     case 0x080: if (q) q->desc = (q->desc & ~0xffffffffull) | (uint32_t)v; break;
     case 0x084: if (q) q->desc = (q->desc & 0xffffffffull) | (v << 32); break;
@@ -396,7 +875,12 @@ static uint64_t virtio_rw(Vdev *d, uint64_t off, uint64_t v, int wr) {
     case 0x094: if (q) q->avail = (q->avail & 0xffffffffull) | (v << 32); break;
     case 0x0a0: if (q) q->used = (q->used & ~0xffffffffull) | (uint32_t)v; break;
     case 0x0a4: if (q) q->used = (q->used & 0xffffffffull) | (v << 32); break;
-    default: break;
+    default:
+        if (d->device_id == 18 && (off == 0x100 || off == 0x101)) { /* virtio-input: what the driver asks about */
+            d->config[off - 0x100] = (uint8_t)v;
+            input_select(d);
+        }
+        break;
     }
     return 0;
 }
@@ -414,6 +898,7 @@ static int blk_open(Vdev *d, int slot, const char *dir, const char *file, int ro
     struct stat st;
     fstat(d->fd, &st);
     d->device_id = 2;
+    d->qmax = QMAX;
     d->readonly = ro;
     d->sectors = (uint64_t)st.st_size / 512;
     d->features = VIRTIO_F_VERSION_1 | BLK_F_SEG_MAX | BLK_F_FLUSH | (ro ? BLK_F_RO : 0);
@@ -931,7 +1416,12 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
         say("the folder is missing one of the release's files: see Install iPadOS in the app");
         return -1;
     }
-    for (int i = 4; i < NVIRTIO; i++) vdev[i].slot = i; /* present in the tree, no device yet (device ID 0) */
+    if (cfg->screen_w >= 320 && cfg->screen_w <= 4095 && cfg->screen_h >= 320 && cfg->screen_h <= 4095)
+        screen_w = (uint32_t)cfg->screen_w & ~7u, screen_h = (uint32_t)cfg->screen_h & ~1u;
+    if (gpu_open()) { say("the screen's thread did not start"); return -1; }
+    input_open();
+    say("screen: %ux%u offered; touch screen and keyboard", screen_w, screen_h);
+    for (int i = KEY_SLOT + 1; i < NVIRTIO; i++) vdev[i].slot = i; /* present in the tree, no device yet (device ID 0) */
 
     int gs = open("/dev/gunyah_share", O_RDWR | O_CLOEXEC);
     if (gs < 0) { say("/dev/gunyah_share: %s (the henge-gunyah Magisk module loads DroidVM's gunyah-host-share)", strerror(errno)); return -1; }

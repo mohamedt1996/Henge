@@ -65,15 +65,19 @@ pseudo-unprotected VM, so the payload boots unchanged:
   window, and jumps to the firmware.
 - Devices answered from MMIO exits: four 16550 COM ports and a PL011 (console, to the log), a PL031
   clock, ten virtio-mmio windows (SPI 7..16). Slots 0-3: `os.img`, `systemos.img`, the Data store
-  (the first writable disk, which DarwinBoot names the Data store), the payload disk.
+  (the first writable disk, which DarwinBoot names the Data store), the payload disk. Slot 4: the screen (virtio-gpu, 2D
+  commands only, 1032x1376 unless `--screen WxH`). Slots 5 and 6: a touch screen and a keyboard (virtio-input).
+- The screen is served on 127.0.0.1:5900 as the Mac's is (android/vnc.c), so the app's own screen shows it and sends its
+  fingers. `tests/test_droidvm.c` drives these devices through their registers as the board's drivers do.
 - DarwinBoot `--dynamic` builds the Apple device tree from these at boot.
 
 Stop sends SIGTERM; the engine flushes the Data disk and ends the VM.
 
 ## Phases
 
-1. **Now:** boot shim, VM, disks, serial console. The boot shows in the log; no screen yet.
-2. Display (virtio-gpu, the firmware's GOP and DarwinBoot's framebuffer), touch (virtio-input).
+1. Boot shim, VM, disks, serial console: written; no boot on a tablet recorded yet.
+2. **Now:** screen (virtio-gpu 2D) and touch (virtio-input): written and tested without a VM; not yet seen on a tablet.
+   There is no 3D, so the payload must be built to draw on the CPU.
 3. Network, sound, the GPU's native context (DroidVM's drm2kgsl pool).
 
 ## Environment switches

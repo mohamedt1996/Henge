@@ -210,7 +210,7 @@ static void usage(void) {
     fprintf(stderr,
             "usage (both forms also take --engine jit|gunyah): hengevm-android --install FOLDER [--release 15.6.1] [--ipsw FILE] [--disk-gb 64] [--rom FILE] [--cache DIR] [--ram MB] [--cpus N]\n"
             "   or: hengevm-android --mac FOLDER (exported from Henge on iOS) [options]\n"
-            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)]\n"
+            "   or: hengevm-android --machine ipados --ipados-dir FOLDER [--ram MB (5120)] [--cpus N (4)] [--data-gb N (16)] [--screen WxH (1032x1376)] [--vnc PORT (5900)]\n"
             "                       (experimental: DroidVM's iPadOS board on Gunyah, see docs/IPADOS.md)\n"
             "   or: hengevm-android --machine ipados --install-ipados FOLDER   (os.img and systemos.img from Apple's restore image)\n"
             "   or: hengevm-android --machine ipados --build-ipados-data FOLDER --data-uuid UUID [--seed-gb N (2)]\n"
@@ -810,6 +810,7 @@ static int build_ipados_data(int argc, char **argv, const char *dir) {
 
 static int run_ipados(int argc, char **argv) {
     HvDroidvmConfig c = {.ram_mb = 5120, .ncpus = 4, .data_gb = 16};
+    int port = 5900;
     for (int i = 1; i + 1 < argc; i += 2) {
         const char *a = argv[i], *v = argv[i + 1];
         if (!strcmp(a, "--ipados-dir")) c.dir = v;
@@ -823,6 +824,8 @@ static int run_ipados(int argc, char **argv) {
         else if (!strcmp(a, "--ram")) c.ram_mb = strtoull(v, NULL, 0);
         else if (!strcmp(a, "--cpus")) c.ncpus = atoi(v);
         else if (!strcmp(a, "--data-gb")) c.data_gb = strtoull(v, NULL, 0);
+        else if (!strcmp(a, "--vnc")) port = atoi(v);
+        else if (!strcmp(a, "--screen")) { if (sscanf(v, "%dx%d", &c.screen_w, &c.screen_h) != 2) usage(); }
         else if (strcmp(a, "--machine") && strcmp(a, "--engine")) usage();
     }
     if (!c.dir) usage();
@@ -830,6 +833,10 @@ static int run_ipados(int argc, char **argv) {
     signal(SIGINT, on_ipados_signal);
     signal(SIGTERM, on_ipados_signal);
     signal(SIGUSR2, on_ipados_signal);
+    static const HvVncGuest guest = {hv_droidvm_frame, hv_droidvm_touch, hv_droidvm_touch_frame, hv_droidvm_key};
+    hv_vnc_guest = &guest;
+    if (port && hv_vnc_start(port) == 0) fprintf(stderr, "hengevm: display on vnc://127.0.0.1:%d\n", port);
+    else if (port) fprintf(stderr, "hengevm: vnc port %d unavailable\n", port);
     int rc = hv_droidvm_run(&c);
     fprintf(stderr, "hengevm: exit %d\n", rc);
     return rc == 0 ? 0 : 1;

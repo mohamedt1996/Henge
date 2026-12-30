@@ -61,8 +61,19 @@ static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24, p[1] = v >> 16, p[2]
 static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
+const HvVncGuest *hv_vnc_guest;
+static uint8_t *guest_px;
+static size_t guest_cap;
+static uint32_t guest_w, guest_h;
+static uint64_t guest_gen;
+
 /* The current picture: BGRA rows, or NULL before the guest has a display. */
 static int current_frame(const uint8_t **px, uint32_t *w, uint32_t *h, uint32_t *stride) {
+    if (hv_vnc_guest) {
+        if (hv_vnc_guest->frame(&guest_px, &guest_cap, &guest_w, &guest_h, &guest_gen) < 0 || !guest_px) return -1;
+        *px = guest_px, *w = guest_w, *h = guest_h, *stride = guest_w * 4;
+        return 0;
+    }
     HvBootDisplay d;
     if (hv_vm_boot_display(&d) == 0 && d.pixels && d.width && d.height) {
         *px = d.pixels, *w = d.width, *h = d.height, *stride = d.stride ? d.stride : d.width * 4;
@@ -94,7 +105,7 @@ static int send_frame(Client *c) {
     /* The same picture again: nothing. With the GPU device in the app (Graphics: reims) this picture is the
        boot screen, still for good once macOS draws through the GPU, and it was sent whole ten times a second
        all the same: 4 MB a time, converted pixel by pixel here and again in the app. */
-    uint64_t sum = frame_sum(have ? src : NULL, w, h, stride);
+    uint64_t sum = hv_vnc_guest ? guest_gen + (uint64_t)have : frame_sum(have ? src : NULL, w, h, stride);
     if (c->incremental && c->sent_any && sum == c->sent_sum && w == c->w && h == c->h) return 1;
     c->sent_sum = sum, c->sent_any = 1;
     uint8_t hdr[16 + 12];
@@ -458,7 +469,7 @@ static void serve(Client *c) {
     struct timespec last = {0};
     for (;;) {
         struct pollfd pf = {.fd = c->fd, .events = POLLIN};
-        int r = poll(&pf, 1, 50);
+        int r = poll(&pf, 1, hv_vnc_guest ? 8 : 50);
         if (r < 0) return;
         if (r > 0) {
             uint8_t type;
@@ -484,12 +495,22 @@ static void serve(Client *c) {
                 break;
             case 4: /* KeyEvent */
                 if (recv_all(c->fd, b, 7)) return;
-                { int code = keysym_code(get32(b + 3)); if (code >= 0) hv_vm_key((uint16_t)code, b[0]); }
+                { int code = keysym_code(get32(b + 3)); if (code >= 0 && hv_vnc_guest) hv_vnc_guest->key(code, b[0]);
+                  else if (code >= 0) hv_vm_key((uint16_t)code, b[0]); }
                 break;
             case 5: /* PointerEvent */
                 if (recv_all(c->fd, b, 5)) return;
                 /* A finger's tap or drag, a place on the Mac's screen: through the tablet where macOS reads it
                    (0.3.63), not by steering the mouse there, which fought the tablet's place in the 0.3.62 run. */
+                if (hv_vnc_guest) { /* another viewer's mouse: a finger while its button is down */
+                    int x = c->w ? (int)((int64_t)get16(b + 1) * 32767 / c->w) : 0, y = c->h ? (int)((int64_t)get16(b + 3) * 32767 / c->h) : 0;
+                    if ((b[0] | c->buttons) & 1) {
+                        hv_vnc_guest->touch(0, !(c->buttons & 1) ? 0 : b[0] & 1 ? 1 : 2, x, y);
+                        hv_vnc_guest->touch_frame();
+                    }
+                    c->buttons = b[0] & 7;
+                    break;
+                }
                 int mw = 0, mh = 0;
                 mac_size(c, &mw, &mh);
                 if (hv_vm_has_tablet() && mw > 0 && mh > 0)
@@ -499,24 +520,27 @@ static void serve(Client *c) {
                 break;
             case 250: /* Henge's app: a captured mouse's movement (relative_event) */
                 if (recv_all(c->fd, b, 5)) return;
-                relative_event(c, b[0], (int16_t)get16(b + 1), (int16_t)get16(b + 3));
+                if (!hv_vnc_guest) relative_event(c, b[0], (int16_t)get16(b + 1), (int16_t)get16(b + 3));
                 break;
             case 251: /* Henge's app: Android's own pointer, absolute (absolute_event) */
                 if (recv_all(c->fd, b, 5)) return;
-                absolute_event(c, b[0], get16(b + 1), get16(b + 3));
+                if (!hv_vnc_guest) absolute_event(c, b[0], get16(b + 1), get16(b + 3));
                 break;
             case 252: /* Henge's app, Settings > Touch: Magic Trackpad: a finger on the Mac's trackpad (devices/xhci.c).
                          id, phase (0 down, 1 move, 2 up), x and y in the pad's sensor units, the sample's clock in ms. */
                 if (recv_all(c->fd, b, 10)) return;
-                hv_vm_touch(b[0], b[1], get16(b + 2), get16(b + 4), get32(b + 6));
+                if (hv_vnc_guest) hv_vnc_guest->touch(b[0] - 1, b[1], get16(b + 2), get16(b + 4));
+                else hv_vm_touch(b[0], b[1], get16(b + 2), get16(b + 4), get32(b + 6));
                 break;
             case 253: /* Henge's app: the fingers that moved since the last frame, one report (the sample's clock) */
                 if (recv_all(c->fd, b, 4)) return;
-                hv_vm_touch_frame(get32(b));
+                if (hv_vnc_guest) hv_vnc_guest->touch_frame();
+                else hv_vm_touch_frame(get32(b));
                 break;
             case 254: /* Henge's app, the screen's 🎈: how much of its RAM macOS is to give back, in MB (the balloon,
                          Settings > Give memory back; 0 gives it all back to the Mac) */
                 if (recv_all(c->fd, b, 4)) return;
+                if (hv_vnc_guest) break;
                 fprintf(stderr, "hengevm: balloon: the app asks for %u MB back%s\n", get32(b),
                         hv_vm_balloon(get32(b)) < 0 ? ", but this Mac has no balloon (Settings > Give memory back, then a restart)" : "");
                 break;
@@ -534,7 +558,7 @@ static void serve(Client *c) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         long ms = (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000;
-        if (c->incremental && ms < 100) continue;
+        if (c->incremental && ms < (hv_vnc_guest ? 16 : 100)) continue;
         int sent = send_frame(c);
         if (sent < 0) return;
         last = now;
@@ -552,6 +576,10 @@ static void *vnc_thread(void *arg) {
         fprintf(stderr, "hengevm: vnc viewer connected\n");
         Client c = {.fd = fd};
         serve(&c);
+        if (hv_vnc_guest) { /* no finger stays down behind a viewer that left */
+            for (int i = 0; i < 10; i++) hv_vnc_guest->touch(i, 2, 0, 0);
+            hv_vnc_guest->touch_frame();
+        }
         close(fd);
         fprintf(stderr, "hengevm: vnc viewer left\n");
     }

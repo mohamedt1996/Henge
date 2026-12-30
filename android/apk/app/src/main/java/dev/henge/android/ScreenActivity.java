@@ -39,8 +39,11 @@ public class ScreenActivity extends Activity {
         super.onCreate(saved);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        // iPadOS: its own screen device (host/droidvm.c), a portrait panel whose fingers are the tablet's own.
+        boolean pad = VmService.ipadosRunning();
+        if (pad) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
         String gpuMode = getSharedPreferences("henge", MODE_PRIVATE).getString("gpu", "on");
-        boolean vulkan = ("vulkan".equals(gpuMode) || "reims".equals(gpuMode)) && GpuView.loaded;
+        boolean vulkan = !pad && ("vulkan".equals(gpuMode) || "reims".equals(gpuMode)) && GpuView.loaded;
         // Settings > Screen scaling: the native screen reads this each time it makes a swapchain's screen
         // (android/gpu/replay/screen_vk.c): "0" keeps the window-sized swapchain and the GPU's scaling blit.
         // "sharp" is the blit too, repeating each pixel where the scale is a whole number (HENGE_SCREEN_SHARP).
@@ -133,7 +136,7 @@ public class ScreenActivity extends Activity {
         bar.addView(barButton("↑", v -> view.tapKey(0xff52, false)));
         bar.addView(barButton("↓", v -> view.tapKey(0xff54, false)));
         bar.addView(barButton("→", v -> view.tapKey(0xff53, false)));
-        if ("on".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("balloon", "off")))
+        if (!pad && "on".equals(getSharedPreferences("henge", MODE_PRIVATE).getString("balloon", "off")))
             bar.addView(barButton("🎈", v -> balloonMenu()));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
@@ -256,6 +259,8 @@ public class ScreenActivity extends Activity {
         private float tpTravel;
         private long tpStarted;
         private boolean tpHolding;
+        /* iPadOS runs: every finger goes to its touch screen as it is, a place 0..32767 across and down the picture. */
+        private static boolean pad() { return VmService.ipadosRunning(); }
 
         /* The window's size, landscape, for Mac screen: Half at the next start (VmService.halfScreen). */
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -290,7 +295,7 @@ public class ScreenActivity extends Activity {
                 try {
                     session();
                 } catch (Exception e) {
-                    message = VmService.busy() ? "Waiting for the Mac's screen…" : "The Mac isn't running.";
+                    message = pad() ? "Waiting for iPadOS's screen…" : VmService.busy() ? "Waiting for the Mac's screen…" : "The Mac isn't running.";
                     postInvalidate();
                 }
                 try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
@@ -645,6 +650,7 @@ public class ScreenActivity extends Activity {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             layoutScreen();
+            if (pad()) return padTouch(e);
             if (isMouse(e)) {
                 captureMouse();
                 // Android sends a mouse's button presses as touch down/up too: the button state is the truth.
@@ -703,6 +709,52 @@ public class ScreenActivity extends Activity {
                 }
                 return true;
             }
+            return true;
+        }
+
+        // ---- iPadOS's touch screen ----
+
+        private int padAt(float v, int from, int size) {
+            return size <= 0 ? 0 : Math.max(0, Math.min(32767, Math.round((v - from) * 32767f / size)));
+        }
+
+        private void padSend(int id, int phase, float x, float y, long ms) {
+            tpSend(id, phase, padAt(x, dst.left, dst.width()), padAt(y, dst.top, dst.height()), ms);
+        }
+
+        private boolean padTouch(MotionEvent e) {
+            int act = e.getActionMasked(), idx = e.getActionIndex();
+            long ms = e.getEventTime();
+            switch (act) {
+            case MotionEvent.ACTION_DOWN:
+                for (int i = 0; i < tpId.length; i++) if (tpId[i] != 0) { tpSend(tpId[i], 2, 0, 0, ms); tpId[i] = 0; }
+                // fall through: the first finger
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int pid = e.getPointerId(idx), id = tpFreeId();
+                if (pid >= tpId.length || id == 0 || id > 10) return true;
+                tpId[pid] = id;
+                padSend(id, 0, e.getX(idx), e.getY(idx), ms);
+                break;
+            }
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int pid = e.getPointerId(i);
+                    if (pid < tpId.length && tpId[pid] != 0) padSend(tpId[pid], 1, e.getX(i), e.getY(i), ms);
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_UP: {
+                int pid = e.getPointerId(idx);
+                if (pid < tpId.length && tpId[pid] != 0) { tpSend(tpId[pid], 2, 0, 0, ms); tpId[pid] = 0; }
+                break;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                for (int i = 0; i < tpId.length; i++) if (tpId[i] != 0) { tpSend(tpId[i], 2, 0, 0, ms); tpId[i] = 0; }
+                break;
+            default:
+                return true;
+            }
+            tpFrame(ms);
             return true;
         }
 

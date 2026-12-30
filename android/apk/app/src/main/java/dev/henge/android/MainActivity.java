@@ -360,9 +360,9 @@ public class MainActivity extends Activity {
         c.addView(text("iPadOS 27 · " + ipadosRamMb() / 1024 + " GB · 4 CPUs · Gunyah", 15, DIM, false));
         c.addView(gap(14));
         if (running) {
-            c.addView(primary("▶  Open Screen", false, v -> { }));
+            c.addView(primary("▶  Open Screen", true, v -> startActivity(new Intent(this, ScreenActivity.class))));
             c.addView(gap(6));
-            c.addView(text("No screen yet: the display comes in the next step. For now its boot shows in the log below.", 13, DIM, false));
+            c.addView(text("Experimental: drawn by the CPU, so slow. Until the firmware sets the screen up it is blank; the boot shows in the log below.", 13, DIM, false));
             c.addView(gap(10));
             c.addView(secondary("Stop", BAD, v -> VmService.stop(this)));
         } else {
