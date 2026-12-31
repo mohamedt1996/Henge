@@ -8,6 +8,11 @@
 void hv_net_set_share_socket(const char *path);
 /* User-mode NAT for the guest's virtio-net (see net_slirp.c). Returns 0 on success. */
 int hv_net_attach(HvMachine *m, HvVirtioNet *n);
+/* The same NAT for a board with a network device of its own (droidvm.c): wake() from any thread when frames wait, after
+   which the board calls hv_net_poll, one thread at a time; that hands each to receive (0: no buffer now, kept for the
+   next poll). The guest's frames go in through hv_net_send. */
+int hv_net_attach_board(int (*receive)(const uint8_t *frame, uint32_t len), void (*wake)(void));
+void hv_net_send(const uint8_t *frame, uint32_t len);
 /* CPUs must be stopped. Joins the network worker before its machine is freed. */
 void hv_net_detach(void);
 /* CPU thread, from the board's tick: hand frames for the guest to the device. */

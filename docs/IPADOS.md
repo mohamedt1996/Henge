@@ -69,6 +69,8 @@ pseudo-unprotected VM, so the payload boots unchanged:
   commands only, 2048x2732 unless `--screen WxH`). Slots 5 and 6: a touch screen and a keyboard (virtio-input).
 - The screen is served on 127.0.0.1:5900 as the Mac's is (android/vnc.c), so the app's own screen shows it and sends its
   fingers. `tests/test_droidvm.c` drives these devices through their registers as the board's drivers do.
+- Window 7 is the network: virtio-net on the NAT the Mac uses (`host/net_slirp.c`, 10.0.2.0/24, DHCP and DNS at 10.0.2.3), so
+  iPadOS shares the tablet's connection. The boot disk's own driver brings it up as en0.
 - DarwinBoot `--dynamic` builds the Apple device tree from these at boot.
 
 Stop sends SIGTERM; the engine flushes the Data disk and ends the VM.
@@ -78,7 +80,7 @@ Stop sends SIGTERM; the engine flushes the Data disk and ends the VM.
 1. Boot shim, VM, disks, serial console: written; no boot on a tablet recorded yet.
 2. **Now:** screen (virtio-gpu 2D) and touch (virtio-input): written and tested without a VM; not yet seen on a tablet.
    There is no 3D, so the payload must be built to draw on the CPU.
-3. Network, sound, the GPU's native context (DroidVM's drm2kgsl pool).
+3. Network: written and tested without a VM; not yet used on a tablet. Not yet: sound, the GPU's native context (DroidVM's drm2kgsl pool).
 
 ## Environment switches
 

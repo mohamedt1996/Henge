@@ -4,6 +4,18 @@
 
 const uint8_t hv_droidvm_shim_start[1], hv_droidvm_shim_end[1], hv_droidvm_shim_params[1];
 
+/* The NAT (net_slirp.c), played by the test: what the guest sent, and frames waiting for it. */
+static int (*nat_receive)(const uint8_t *, uint32_t);
+static void (*nat_wake)(void);
+static uint8_t nat_sent[2048], nat_wait[4][2048];
+static uint32_t nat_sent_len, nat_sent_n, nat_len[4], nat_head, nat_tail;
+int hv_net_attach_board(int (*receive)(const uint8_t *, uint32_t), void (*wake)(void)) { nat_receive = receive, nat_wake = wake; return 0; }
+void hv_net_detach(void) {}
+void hv_net_send(const uint8_t *f, uint32_t len) { memcpy(nat_sent, f, nat_sent_len = len), nat_sent_n++; }
+void hv_net_poll(void) {
+    while (nat_head != nat_tail && nat_receive(nat_wait[nat_head % 4], nat_len[nat_head % 4])) nat_head++;
+}
+
 static int bad;
 #define CHECK(c) do { if (!(c)) printf("FAIL line %d: %s\n", __LINE__, #c), bad++; } while (0)
 #define G(off) (WINDOW_PA + (off))
@@ -65,7 +77,7 @@ static void gpu(void) {
     CHECK(gcmd(0x100, "", 0, 4096) == 0x1101);
     uint32_t m[6];
     memcpy(m, an + 24, sizeof m);
-    CHECK(m[2] == 2048 && m[3] == 2732 && m[4] == 1);
+    CHECK(m[2] == screen_w && m[3] == screen_h && m[4] == 1);
     CHECK(gcmd(0x10a, (uint32_t[2]){0, 0}, 8, 4096) == 0x1104);
     uint8_t *t = an + 32 + 54, sum = 0;
     for (int i = 0; i < 128; i++) sum += an[32 + i];
@@ -220,15 +232,61 @@ static void pvg(void) {
     irq_fd[PVG_SPI0] = irq_fd[PVG_SPI0 + 1] = -1, pvg_mmio = NULL;
 }
 
+static void offer(uint32_t len) { /* a frame from the network */
+    for (uint32_t i = 0; i < len; i++) nat_wait[nat_tail % 4][i] = (uint8_t)(i + nat_tail);
+    nat_len[nat_tail++ % 4] = len;
+    nat_wake();
+}
+static void net(void) { /* as DroidVMVirtioNet.c drives it: one 2 KB buffer a frame, 12 bytes of header before it */
+    uint64_t q = G(0x300000), rx = G(0x310000), tx = G(0x320000);
+    CHECK(rd(NET_SLOT, 8) == 1 && (rd(NET_SLOT, 0x10) & 1u << 5));
+    start(NET_SLOT, 1, 4, q);
+    const uint8_t mac[6] = {2, 0, 0, 0xaa, 0xbb, 1};
+    for (unsigned i = 0; i < 6; i++) CHECK((uint8_t)mmio(W(NET_SLOT) + 0x100 + i, 0, 0, 1) == mac[i]);
+    volatile uint16_t *av = gptr(q + 0x2000, 64), *us = gptr(q + 0x2800, 64);
+    offer(60); /* no buffer yet: it waits */
+    CHECK(us[1] == 0 && nat_head == 0);
+    desc(q, 0, rx, 2048, 2, 0), desc(q, 1, rx + 2048, 2048, 2, 0), desc(q, 2, rx + 4096, 100, 2, 0);
+    av[2] = 0, av[3] = 1, av[4] = 2;
+    __atomic_store_n(&av[1], 2, __ATOMIC_SEQ_CST);
+    wr(NET_SLOT, 0x50, 0);
+    uint32_t e[2];
+    memcpy(e, (void *)(us + 2), 8);
+    uint8_t *b = gptr(rx, 8192);
+    CHECK(us[1] == 1 && e[0] == 0 && e[1] == 72 && b[10] == 1 && b[0] == 0 && b[12] == 0 && b[71] == 59 && nat_head == 1);
+    offer(1514);
+    memcpy(e, (void *)(us + 6), 8);
+    CHECK(us[1] == 2 && e[0] == 1 && e[1] == 1526 && b[2048 + 12] == 1 && b[2048 + 1525] == (uint8_t)1514 && (rd(NET_SLOT, 0x60) & 1));
+    __atomic_store_n(&av[1], 3, __ATOMIC_SEQ_CST);
+    offer(200); /* bigger than the buffer: dropped, the buffer returned empty */
+    memcpy(e, (void *)(us + 10), 8);
+    CHECK(us[1] == 3 && e[1] == 0 && nat_head == 3);
+
+    uint64_t t = q + 0x4000;
+    uint8_t *f = gptr(tx, 2048);
+    for (int i = 0; i < 100; i++) f[12 + i] = (uint8_t)(200 - i);
+    desc(t, 0, tx, 112, 0, 0), desc(t, 1, 0x1000, 112, 0, 0), desc(t, 2, tx, 20, 0, 0);
+    av = gptr(t + 0x2000, 64), us = gptr(t + 0x2800, 64);
+    av[2] = 0, av[3] = 1, av[4] = 2;
+    __atomic_store_n(&av[1], 1, __ATOMIC_SEQ_CST);
+    wr(NET_SLOT, 0x50, 1);
+    CHECK(us[1] == 1 && nat_sent_n == 1 && nat_sent_len == 100 && nat_sent[0] == 200 && nat_sent[99] == 101);
+    __atomic_store_n(&av[1], 3, __ATOMIC_SEQ_CST); /* outside its memory; shorter than a frame */
+    wr(NET_SLOT, 0x50, 1);
+    CHECK(us[1] == 3 && nat_sent_n == 1);
+}
+
 int main(void) {
     for (int i = 0; i < NSPI; i++) irq_fd[i] = -1;
     win_size = 16u << 20;
     win = calloc(1, win_size);
     CHECK(gpu_open() == 0);
     input_open();
+    CHECK(net_open() == 0);
     gpu();
     input();
     pvg();
+    net();
     printf(bad ? "test_droidvm: %d failed\n" : "test_droidvm: ok\n", bad);
     return bad != 0;
 }

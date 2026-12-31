@@ -50,6 +50,9 @@ typedef struct Timer {
 static Slirp *slirp;
 static HvVirtioNet *net;
 static HvMachine *machine;
+/* Set instead of net and machine for a board with its own device (hv_net_attach_board). */
+static int (*board_receive)(const uint8_t *frame, uint32_t len);
+static void (*board_wake)(void);
 static Queue to_guest, to_host;
 static int wake_pipe[2] = {-1, -1};
 static pthread_t network_thread;
@@ -64,6 +67,11 @@ static char share_socket[256];
 
 void hv_net_set_share_socket(const char *path) {
     snprintf(share_socket, sizeof share_socket, "%s", path ? path : "");
+}
+
+static void wake_board(void) {
+    if (board_wake) board_wake();
+    else hv_machine_wake(machine);
 }
 
 static int push(Queue *q, const uint8_t *data, uint32_t len) {
@@ -112,7 +120,7 @@ static slirp_ssize_t send_packet(const void *buf, size_t len, void *opaque) {
     (void)opaque;
     if (len > MAX_FRAME) return (slirp_ssize_t)len;
     log_frame("rx", buf, (uint32_t)len);
-    if (push(&to_guest, buf, (uint32_t)len)) hv_machine_wake(machine);
+    if (push(&to_guest, buf, (uint32_t)len)) wake_board();
     return (slirp_ssize_t)len;
 }
 
@@ -243,7 +251,7 @@ static void *net_thread(void *unused) {
 static void dns_send(const uint8_t *frame, uint32_t len, int guest) {
     if (guest) {
         log_frame("rx dns", frame, len);
-        if (push(&to_guest, frame, len)) hv_machine_wake(machine);
+        if (push(&to_guest, frame, len)) wake_board();
     } else if (push(&to_host, frame, len)) {
         char c = 0;
         (void)!write(wake_pipe[1], &c, 1);
@@ -262,15 +270,17 @@ static void transmit(void *opaque, const uint8_t *frame, uint32_t len) {
     }
 }
 
+void hv_net_send(const uint8_t *frame, uint32_t len) { transmit(NULL, frame, len); }
+
 void hv_net_poll(void) {
-    if (!net) return;
+    if (!net && !board_receive) return;
     for (;;) {
         pthread_mutex_lock(&to_guest.mu);
         Frame f = {0, NULL};
         if (to_guest.head != to_guest.tail) f = to_guest.f[to_guest.head % QUEUE];
         pthread_mutex_unlock(&to_guest.mu);
         if (!f.data) return;
-        if (!hv_virtio_net_receive(net, f.data, f.len)) return; /* no buffer posted yet: try again later */
+        if (!(board_receive ? board_receive(f.data, f.len) : hv_virtio_net_receive(net, f.data, f.len))) return; /* no buffer posted yet: try again later */
         hv_net_rx_frames++;
         pthread_mutex_lock(&to_guest.mu);
         to_guest.head++;
@@ -279,9 +289,7 @@ void hv_net_poll(void) {
     }
 }
 
-int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
-    if (machine) return -1;
-    machine = m;
+static int attach(HvVirtioNet *n) {
     atomic_store(&stopping, 0);
     hv_dns_proxy_start();
     hv_net_tx_frames = hv_net_rx_frames = 0;
@@ -320,10 +328,23 @@ int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
         if (slirp_add_unix(slirp, share_socket, &addr, 80) != 0) fprintf(stderr, "hengevm: net: no route to the shared folder\n");
     }
     net = n;
-    n->transmit = transmit;
+    if (n) n->transmit = transmit;
     if (pthread_create(&network_thread, NULL, net_thread, NULL) != 0) { hv_net_detach(); return -1; }
     thread_started = 1;
     return 0;
+}
+
+int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
+    if (machine || board_receive) return -1;
+    machine = m;
+    return attach(n);
+}
+
+int hv_net_attach_board(int (*receive)(const uint8_t *frame, uint32_t len), void (*wake)(void)) {
+    if (machine || board_receive) return -1;
+    board_receive = receive;
+    board_wake = wake;
+    return attach(NULL);
 }
 
 void hv_net_detach(void) {
@@ -355,4 +376,6 @@ void hv_net_detach(void) {
     memset(timers, 0, sizeof timers);
     net = NULL;
     machine = NULL;
+    board_receive = NULL;
+    board_wake = NULL;
 }
