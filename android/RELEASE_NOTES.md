@@ -1,9 +1,12 @@
 Henge runs Apple's systems on arm64 Android tablets: macOS, and now iPadOS 27.0.1. **Experimental pre-release. iPadOS has not reached its screen on a tablet yet, only in an emulator on a PC.**
 
-### Fixed since v0.3.145
-On a Xiaomi Pad 7, iPadOS's virtual machine now starts, but it stopped before iPadOS itself. Not yet tried on a tablet:
-- **Silent after the firmware's first line**: Henge ignored the firmware's screen driver. The same stop was reproduced on a PC, where the fix lets iPadOS's kernel start.
-- **The start stopping while memory is handed over** (seen without 3D): the machine's requests to Gunyah could be read from old cached data. Tested only against a stand-in for Gunyah.
+### Fixed since v0.3.146
+For iPadOS on a Xiaomi Pad 7. Not yet tried on a tablet:
+- **Henge ended by Android for want of memory**: reserved memory that iPadOS does not use goes back to Android while it runs, and Android's idle apps are closed first.
+- **A first start that could not finish**: iPadOS kept ending the service that sets up its apps when memory was short. It now waits until less memory is free. The first start still takes several minutes behind the Apple logo.
+- **Speed**: iPadOS's processors use the tablet's fast cores, and disk reads no longer hold up its other devices. In 3D, whole-screen pictures are meant to be used in place instead of copied.
+- **3D**: the start-up screen shows until iPadOS draws its first frame, where 0.3.146 stayed black.
+- **"Henge isn't responding"**: the app no longer waits for the GPU on its screen's thread. If it stalls, the log says where.
 
 iPadOS needs the memory reserved for Gunyah: turn on Reserve at boot (Settings, Gunyah memory) and restart the tablet first.
 
