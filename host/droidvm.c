@@ -118,6 +118,8 @@ static uint8_t *boot, *win;
 static uint64_t win_size;
 static uint64_t handoff[HANDOFF_SIZE / 8];
 static pthread_mutex_t dev_mu = PTHREAD_MUTEX_INITIALIZER;
+void hv_vm_set_this_cpu(int i);  /* host/vm.c */
+void hv_host_cpu_thread(void);   /* android/runner.c: this thread onto the tablet's fast cores */
 
 static void say(const char *fmt, ...) {
     va_list ap;
@@ -280,33 +282,46 @@ static uint64_t chain_bytes(Seg *seg, int n, int wr) {
     return t;
 }
 
-static uint8_t blk_buf[1u << 20];
+/* The boot disk's settings file (EFI/UniXNU/unixnu.toml) as this run wants it, over the file's own bytes: conf_read. */
+static uint8_t conf_new[4096];
+static uint64_t conf_at, conf_len; /* 0: as it is */
+static int conf_dev = -1;
+
+/* The file's or the disk's bytes between the disk and the chain's segments, with no copy between: `at` on the disk. */
+static uint8_t blk_io(Vdev *d, Seg *seg, int n, int in, uint64_t skip, uint64_t at) {
+    for (int i = 0; i < n; i++) {
+        if (seg[i].write != in) continue;
+        uint64_t len = seg[i].len, o = skip < len ? skip : len;
+        skip -= o;
+        if (in && i == n - 1) len--; /* the status byte ends the chain */
+        while (o < len) {
+            uint8_t *p = gptr(seg[i].addr + o, len - o);
+            if (!p) return 1;
+            ssize_t r = in ? pread(d->fd, p, len - o, (off_t)at) : pwrite(d->fd, p, len - o, (off_t)at);
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0 || (!in && r == 0)) return 1;
+            if (r == 0) { memset(p, 0, len - o); r = (ssize_t)(len - o); } /* past the file's end */
+            if (in && conf_len && d->slot == conf_dev && at < conf_at + conf_len && at + (uint64_t)r > conf_at)
+                for (uint64_t k = at > conf_at ? at : conf_at; k < conf_at + conf_len && k < at + (uint64_t)r; k++) p[k - at] = conf_new[k - conf_at];
+            o += (uint64_t)r, at += (uint64_t)r;
+        }
+    }
+    return 0;
+}
+
 static uint32_t blk_request(Vdev *d, Seg *seg, int n) {
     struct { uint32_t type, reserved; uint64_t sector; } h;
     uint64_t wbytes = chain_bytes(seg, n, 1);
     if (wbytes < 1 || chain_copy(seg, n, 0, 0, &h, sizeof h) != sizeof h) return 0;
     uint8_t status = 0;
-    uint64_t data_out = chain_bytes(seg, n, 0) - sizeof h, data_in = wbytes - 1, written = 0;
+    uint64_t data_in = wbytes - 1, written = 0;
     switch (h.type) {
     case 0: /* IN */
-        for (uint64_t o = 0; o < data_in && !status;) {
-            uint64_t take = data_in - o > sizeof blk_buf ? sizeof blk_buf : data_in - o;
-            ssize_t r = pread(d->fd, blk_buf, take, (off_t)(h.sector * 512 + o));
-            if (r < 0) { status = 1; break; }
-            if ((uint64_t)r < take) memset(blk_buf + r, 0, take - (uint64_t)r);
-            chain_copy(seg, n, 1, o, blk_buf, take);
-            o += take;
-        }
+        status = blk_io(d, seg, n, 1, 0, h.sector * 512);
         written = data_in;
         break;
     case 1: /* OUT */
-        if (d->readonly) { status = 1; break; }
-        for (uint64_t o = 0; o < data_out && !status;) {
-            uint64_t take = data_out - o > sizeof blk_buf ? sizeof blk_buf : data_out - o;
-            chain_copy(seg, n, 0, sizeof h + o, blk_buf, take);
-            if (pwrite(d->fd, blk_buf, take, (off_t)(h.sector * 512 + o)) != (ssize_t)take) status = 1;
-            o += take;
-        }
+        status = d->readonly ? 1 : blk_io(d, seg, n, 0, sizeof h, h.sector * 512);
         break;
     case 4: /* FLUSH */
         if (!d->readonly && fdatasync(d->fd) != 0) status = 1;
@@ -326,6 +341,9 @@ static uint32_t blk_request(Vdev *d, Seg *seg, int n) {
     return (uint32_t)(written + 1);
 }
 
+/* A disk's doorbell, answered on the vCPU that rang it but not under the devices' lock: a read that waits for the tablet's
+   storage held up every other vCPU's access to any device. A lock a disk; nothing here takes dev_mu. */
+static pthread_mutex_t blk_mu[NVIRTIO] = {[0 ... NVIRTIO - 1] = PTHREAD_MUTEX_INITIALIZER};
 static void vq_process(Vdev *d) {
     Vq *q = &d->q[0];
     if (!q->ready || !q->num) return;
@@ -350,7 +368,7 @@ static void vq_process(Vdev *d) {
         any = 1;
     }
     if (any) {
-        d->isr |= 1;
+        __atomic_fetch_or(&d->isr, 1, __ATOMIC_SEQ_CST);
         raise_spi(VIRTIO_SPI0 + d->slot);
     }
 }
@@ -866,8 +884,7 @@ static int net_open(void) {
 
 /* A doorbell of queue `n`; dev_mu held. */
 static void vq_notify(Vdev *d, uint32_t n) {
-    if (d->device_id == 2 && n == 0) vq_process(d);
-    else if (d->device_id == 16 && n == 0) pthread_cond_signal(&gpu_kick);
+    if (d->device_id == 16 && n == 0) pthread_cond_signal(&gpu_kick);
     else if (d->device_id == 16 && n == 1) gpu_cursor(d);
     else if (d->device_id == 1 && n == 0) hv_net_poll();
     else if (d->device_id == 1 && n == 1) net_send(d);
@@ -882,7 +899,9 @@ static void dev_reset(Vdev *d) {
         while (gpu_busy || gpu_reset_req) pthread_cond_wait(&gpu_idle, &dev_mu);
     }
     if (d->device_id == 18) input_reset(d);
+    if (d->device_id == 2) pthread_mutex_lock(&blk_mu[d->slot]); /* the request it answers ends first */
     memset(d->q, 0, sizeof d->q);
+    if (d->device_id == 2) pthread_mutex_unlock(&blk_mu[d->slot]);
     d->isr = 0;
     d->driver_features = 0;
 }
@@ -929,7 +948,7 @@ static uint64_t virtio_rw(Vdev *d, uint64_t off, uint64_t v, int wr) {
         if (q) { q->ready = v & 1; if (!q->ready) q->last_avail = 0; else if (!q->num) q->num = d->qmax; }
         break;
     case 0x050: if (d->status & 4) vq_notify(d, (uint32_t)v); break;
-    case 0x064: d->isr &= ~(uint32_t)v; break;
+    case 0x064: __atomic_fetch_and(&d->isr, ~(uint32_t)v, __ATOMIC_SEQ_CST); break;
     case 0x070:
         d->status = (uint32_t)v;
         if (v == 0) dev_reset(d);
@@ -972,6 +991,43 @@ static int blk_open(Vdev *d, int slot, const char *dir, const char *file, int ro
     memcpy(d->config + 12, &seg_max, 4);
     say("disk %d: %s, %llu MB%s", slot, file, (unsigned long long)(st.st_size >> 20), ro ? ", read-only" : "");
     return 0;
+}
+
+/* The boot disk's settings for this run, laid over its unixnu.toml as the guest reads it (the file on the tablet is not
+   changed), in the file's own length: the "Restart" entry of the firmware's menu, which nobody can pick here, makes the
+   room.
+   - memorystatus_pressure_threshold_mb: the kernel has 1280 built in (DroidVMBootArgs27.c, for a 5.5 GB guest with its GPU's
+     memory in it). Below that much free memory it ends services over their soft limits. With 3 GB that is reached a minute
+     into the first start, and it ended lsd (over 16 MB while it registers iPadOS's apps), again and again (0.3.146 on the
+     tablet), so the first start could never finish. 15% of the RAM is XNU's own default.
+   - the menu waits 1 second, not 3. */
+static void conf_read(Vdev *d, uint64_t ram) {
+    static const char head[] = "version = 1\n[boot]";
+    const size_t span = 4u << 20;
+    uint8_t *b = malloc(span);
+    ssize_t got = b ? pread(d->fd, b, span, 0) : -1;
+    uint8_t *f = got > 8192 ? memmem(b, (size_t)got - 4096, head, sizeof head - 1) : NULL;
+    if (f) {
+        char old[4097], add[96];
+        memcpy(old, f, 4096), old[4096] = 0;
+        size_t len = strnlen(old, 4096);
+        char *args = strstr(old, "args = \""), *cut = strstr(old, "[[entry]]\nid = \"reset\""), *next = cut ? strstr(cut + 9, "[[entry]]") : NULL;
+        int n = snprintf(add, sizeof add, "memorystatus_pressure_threshold_mb=%llu ", (unsigned long long)((ram >> 20) * 15 / 100));
+        if (args && cut > args && next && next - cut >= n && len < 4096 && !strstr(old, "memorystatus_pressure_threshold_mb")) {
+            size_t a = (size_t)(args + 8 - old), c = (size_t)(cut - old), e = (size_t)(next - old);
+            memset(conf_new, '\n', sizeof conf_new);
+            memcpy(conf_new, old, a);
+            memcpy(conf_new + a, add, (size_t)n);
+            memcpy(conf_new + a + n, old + a, c - a);
+            memcpy(conf_new + c + n, old + e, len - e);
+            uint8_t *t = memmem(conf_new, a, "timeout = 3\n", 12);
+            if (t) t[10] = '1';
+            conf_at = (uint64_t)(f - b), conf_len = len, conf_dev = d->slot;
+            say("the boot disk's settings for this run: %s", add);
+        }
+    }
+    if (!conf_len) say("the boot disk's settings are used as they are");
+    free(b);
 }
 
 /* The Data store's disk (UniXNU-droidvm tools/rig/make-data-store.sh): a sparse file whose 4 KB block 0 is the label
@@ -1036,6 +1092,15 @@ static uint64_t mmio(uint64_t pa, uint64_t v, int wr, unsigned len) {
     /* Not under the devices' lock: each access waits for the GPU's process, which takes its own locks. */
     if (pvg_mmio && pa >= PVG_PA && pa < PVG_PA + 2 * PVG_SIZE)
         return pvg_mmio((int)((pa - PVG_PA) / PVG_SIZE), wr, (pa - PVG_PA) % PVG_SIZE, v, len);
+    if (wr && pa >= VIRTIO_BASE && pa < VIRTIO_BASE + NVIRTIO * VIRTIO_STRIDE && (pa - VIRTIO_BASE) % VIRTIO_STRIDE == 0x050) {
+        Vdev *d = &vdev[(pa - VIRTIO_BASE) / VIRTIO_STRIDE];
+        if (d->device_id == 2) {
+            pthread_mutex_lock(&blk_mu[d->slot]);
+            if ((d->status & 4) && v == 0) vq_process(d);
+            pthread_mutex_unlock(&blk_mu[d->slot]);
+            return 0;
+        }
+    }
     pthread_mutex_lock(&dev_mu);
     uint64_t r = 0;
     if (pa >= VIRTIO_BASE && pa < VIRTIO_BASE + NVIRTIO * VIRTIO_STRIDE && (pa - VIRTIO_BASE) % VIRTIO_STRIDE < VIRTIO_SIZE)
@@ -1401,6 +1466,65 @@ static int reserve_get(uint64_t *size) {
     return fd;
 }
 
+/* What henge-reserve holds past the iPad's RAM (the reserve is as big as the Mac needs: 4 GB, of which 3 GB for the iPad)
+   goes back to Android while the iPad runs, and is taken again after. 0.3.146 on the tablet: 1 GB lay there unused while
+   Android swapped the whole app out ("isn't responding") and then ended it for want of memory. */
+static int tail_fd = -1;
+static uint64_t tail_at, tail_len;
+static void tail_give(int reserve, uint64_t from, uint64_t to) {
+    if (reserve < 0 || to <= from) return;
+    if (fallocate(reserve, 3 /* FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE */, (off_t)from, (off_t)(to - from)) != 0) {
+        say("the %llu MB of the reserve the iPad does not use stay reserved: %s", (unsigned long long)((to - from) >> 20), strerror(errno));
+        return;
+    }
+    tail_fd = dup(reserve), tail_at = from, tail_len = to - from;
+    say("the %llu MB of the reserve the iPad does not use are Android's while it runs", (unsigned long long)(tail_len >> 20));
+}
+static void tail_take(void) {
+    if (tail_fd < 0) return;
+    put_file("/sys/kernel/mm/transparent_hugepage/shmem_enabled", "advise");
+    put_file("/sys/kernel/mm/transparent_hugepage/defrag", "madvise");
+    put_file("/proc/sys/vm/compact_memory", "1");
+    uint8_t *span = mmap(NULL, tail_len + TWO_MB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *at = (uint8_t *)(((uintptr_t)span + TWO_MB - 1) & ~(uintptr_t)(TWO_MB - 1));
+    if (span == MAP_FAILED || mmap(at, tail_len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, tail_fd, (off_t)tail_at) == MAP_FAILED) return;
+    madvise(at, tail_len, MADV_HUGEPAGE);
+    uint64_t good = 0;
+    for (uint64_t o = 0; o < tail_len; o += TWO_MB) {
+        if (madvise(at + o, TWO_MB, 23 /* MADV_POPULATE_WRITE */) != 0) break; /* no memory for it now: the rest stays Android's */
+        good += madvise(at + o, TWO_MB, 25 /* MADV_COLLAPSE */) == 0;
+    }
+    say("the reserve is whole again for the Mac: %llu of %llu MB in 2 MB pages%s", (unsigned long long)(good * 2), (unsigned long long)(tail_len >> 20),
+        good * TWO_MB == tail_len ? "" : " (if the Mac does not start, restart the tablet)");
+    close(tail_fd), tail_fd = -1;
+}
+
+/* What Android has left, every half minute: a run that ends for want of memory shows it coming. */
+static void *memory_thread(void *unused) {
+    (void)unused;
+    for (int t = 0; !stop_req; t++) {
+        sleep(1);
+        if (t % 30 != 5) continue;
+        char line[128], psi[128] = "";
+        unsigned long long total = 0, avail = 0, stotal = 0, sfree = 0, v;
+        FILE *f = fopen("/proc/meminfo", "r");
+        while (f && fgets(line, sizeof line, f)) {
+            if (sscanf(line, "MemTotal: %llu", &v) == 1) total = v;
+            if (sscanf(line, "MemAvailable: %llu", &v) == 1) avail = v;
+            if (sscanf(line, "SwapTotal: %llu", &v) == 1) stotal = v;
+            if (sscanf(line, "SwapFree: %llu", &v) == 1) sfree = v;
+        }
+        if (f) fclose(f);
+        if ((f = fopen("/proc/pressure/memory", "r")) != NULL) {
+            if (fgets(psi, sizeof psi, f)) psi[strcspn(psi, "\n")] = 0;
+            fclose(f);
+        }
+        say("the tablet's memory: %llu of %llu MB available, %llu of %llu MB of swap used; waiting for memory: %s", avail >> 10, total >> 10,
+            (stotal - sfree) >> 10, stotal >> 10, psi);
+    }
+    return NULL;
+}
+
 /* `reserve`: the memfd to use, else -1 and one is made. `keep`: where the memfd goes when another process maps the RAM
    too (the GPU's), else NULL and it is closed. */
 static uint8_t *map_ram(uint64_t size, int reserve, int *keep) {
@@ -1570,6 +1694,8 @@ static void *vcpu_thread(void *arg) {
     sigemptyset(&s);
     sigaddset(&s, SIGUSR1);
     pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+    hv_vm_set_this_cpu(id);
+    hv_host_cpu_thread(); /* a fast core, as the Mac's CPUs have */
     uint64_t exits = 0;
     while (!stop_req) {
         r->exit_reason = GH_VCPU_EXIT_UNKNOWN;
@@ -1651,7 +1777,13 @@ static int read_file(const char *path, uint8_t *to, uint64_t cap, uint64_t *len)
     return 0;
 }
 
+static int machine_run(const HvDroidvmConfig *cfg);
 int hv_droidvm_run(const HvDroidvmConfig *cfg) {
+    int rc = machine_run(cfg);
+    tail_take();
+    return rc;
+}
+static int machine_run(const HvDroidvmConfig *cfg) {
     ncpu = cfg->ncpus < 1 ? 1 : cfg->ncpus > MAX_CPUS ? MAX_CPUS : cfg->ncpus;
     uint64_t ram = ram_fit((cfg->ram_mb ? cfg->ram_mb : 5120) << 20), have = 0;
     /* The memory reserved at boot, as the Mac's: a machine asked to be bigger gets what is there. */
@@ -1671,6 +1803,7 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
         say("the folder is missing one of the release's files: see Install iPadOS in the app");
         return -1;
     }
+    conf_read(&vdev[3], ram);
     if (cfg->screen_w >= 320 && cfg->screen_w <= 4095 && cfg->screen_h >= 320 && cfg->screen_h <= 4095)
         screen_w = (uint32_t)cfg->screen_w & ~7u, screen_h = (uint32_t)cfg->screen_h & ~1u;
     if (gpu_open()) { say("the screen's thread did not start"); return -1; }
@@ -1688,6 +1821,7 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     if (reserve >= 0) say("%llu MB of RAM from the %llu MB reserved for Gunyah", (unsigned long long)(win_size >> 20), (unsigned long long)(have >> 20));
     else say("preparing %llu MB of RAM (none is reserved for Gunyah)", (unsigned long long)(win_size >> 20));
     int ram_fd = -1;
+    tail_give(reserve, win_size, have);
     win = map_ram(win_size, reserve, cfg->gpu_create && cfg->gpu_mmio ? &ram_fd : NULL);
     if (!win) return -1;
     uint64_t nch = win_size >> 21;
@@ -1762,11 +1896,15 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     for (int i = 0; i < ncpu; i++)
         if (pthread_create(&vcpu_tid[i], &attr, vcpu_thread, (void *)(intptr_t)i) == 0) vcpu_alive[i] = 1;
     pthread_mutex_unlock(&kill_mu);
-    pthread_t kicker;
+    /* The engine's own pages stay out of swap, locked as they are touched (host/gunyah.c 0.3.128). */
+    if (mlockall(1 | 2 | 4 /* MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT */) != 0) say("the engine's memory may be swapped: %s", strerror(errno));
+    pthread_t kicker, memory;
     int kicking = pthread_create(&kicker, &attr, kick_thread, NULL) == 0;
+    int watching = pthread_create(&memory, &attr, memory_thread, NULL) == 0;
     say("running: the shim, then the UEFI firmware, UniXNU and DarwinBoot, then the kernel");
     for (int i = 0; i < ncpu; i++) pthread_join(vcpu_tid[i], NULL);
     if (kicking) pthread_join(kicker, NULL);
+    if (watching) pthread_join(memory, NULL);
     hv_net_detach();
     for (int i = 0; i < NVIRTIO; i++)
         if (vdev[i].device_id && !vdev[i].readonly) fdatasync(vdev[i].fd);

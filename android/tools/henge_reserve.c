@@ -178,6 +178,9 @@ static int serve(uint64_t mb) {
         if (n <= 0) { close(c); continue; }
         char reply[128];
         if (!strncmp(cmd, "get", 3)) {
+            /* What the iPad gave back to Android of it (host/droidvm.c tail_give), taken and pinned again. */
+            for (uint64_t o = 0; o < size; o += TWO)
+                if (madvise(w + o, size - o < TWO ? size - o : TWO, 23 /* MADV_POPULATE_WRITE */) < 0) break;
             h = huge_mb(w, size);
             int len = snprintf(reply, sizeof reply, "ok %llu %llu\n", (unsigned long long)size, (unsigned long long)h);
             char ctl[CMSG_SPACE(sizeof(int))];

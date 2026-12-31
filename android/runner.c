@@ -833,6 +833,10 @@ static int run_ipados(int argc, char **argv) {
         else if (strcmp(a, "--machine") && strcmp(a, "--engine")) usage();
     }
     if (!c.dir) usage();
+    /* The vCPUs float over the fast cores, as the Mac's do on Gunyah; with the app drawing (3D) the engine's other threads
+       keep to the slow ones, and the app's GPU register threads off the vCPUs' cores. */
+    setenv("HV_CPU_PIN", "0", 0);
+    if (!strcmp(gpu, "reims")) setenv("HV_CPU_HELPERS_SLOW", "1", 0), setenv("HV_REIMS_OFF_MAC_CORES", "1", 0);
     end_stale_engines(); /* one system at a time: a Mac still running holds the RAM and the hypervisor's VM slots */
     signal(SIGINT, on_ipados_signal);
     signal(SIGTERM, on_ipados_signal);

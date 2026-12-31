@@ -108,6 +108,7 @@ static void hlog(const char *fmt, ...) {
 static pthread_mutex_t host_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Where bring-up is: a crash or a kill in it left no line at all, only the engine's "waiting" and a fresh run. */
+static int guest_drew; /* this machine has presented a frame: reims_host_drew */
 static const char *volatile stage = "idle";
 static void set_stage(const char *s) { stage = s; hlog("reims: %s", s); }
 
@@ -690,6 +691,11 @@ static void *beat_loop(void *arg) {
             if (h->ready && !h->stop) __atomic_store_n(&h->h->app_ready, 1, __ATOMIC_RELEASE); /* survives a header reset */
         }
         usleep(250000);
+        if (h->ready && h->disp && !__atomic_load_n(&guest_drew, __ATOMIC_RELAXED)) {
+            uint64_t guest = 0, host = 0;
+            rvg_display_present_counts(h->disp, &guest, &host);
+            if (guest) __atomic_store_n(&guest_drew, 1, __ATOMIC_RELEASE), hlog("reims: the guest's first frame");
+        }
         static uint64_t sampled_at;
         static int samples;
         if (sample_wanted && h->ready && samples < 10 && now_ns() - sampled_at > 30000000000ull) {
@@ -1021,6 +1027,7 @@ static int bring_up(Host *h) {
         if (modes[i].width != w || modes[i].height != hgt) modes[nmodes++] = modes[i];
     rvg_display_set_modes(h->disp, modes, nmodes);
     h->mode_w = w, h->mode_h = hgt;
+    __atomic_store_n(&guest_drew, 0, __ATOMIC_RELEASE);
 
     for (int i = 0; i < HV_REIMS_SLOTS; i++)
         if (pthread_create(&h->slot[i], NULL, slot_loop, &x->slot[i]) == 0) h->nslot_threads = i + 1;
@@ -1153,10 +1160,11 @@ void reims_host_mode(int wh[2]) {
     Host *h = H;
     wh[0] = wh[1] = 0;
     if (!h) return;
-    pthread_mutex_lock(&h->lock);
-    wh[0] = (int)h->mode_w, wh[1] = (int)h->mode_h;
-    pthread_mutex_unlock(&h->lock);
+    /* Asked on the app's UI thread at each draw: no lock, which the GPU's side may hold for long. */
+    wh[0] = (int)__atomic_load_n(&h->mode_w, __ATOMIC_RELAXED), wh[1] = (int)__atomic_load_n(&h->mode_h, __ATOMIC_RELAXED);
 }
+
+int reims_host_drew(void) { return H && __atomic_load_n(&guest_drew, __ATOMIC_ACQUIRE); }
 
 void reims_host_set_sink(Replay *r) {
     pthread_mutex_lock(&host_lock);

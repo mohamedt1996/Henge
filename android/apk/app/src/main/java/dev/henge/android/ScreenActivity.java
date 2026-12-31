@@ -226,7 +226,8 @@ public class ScreenActivity extends Activity {
     /** Raw-encoding RFB client. Touch is direct: tap clicks, drag moves, long press drags, two fingers scroll. */
     static class RfbView extends View {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        private Bitmap frame;
+        private volatile Bitmap frame;
+        private final Object sending = new Object(); // the socket's, not the view's: the UI thread never waits for either
         private int fbW, fbH;
         private Socket sock;
         private OutputStream out;
@@ -322,7 +323,6 @@ public class ScreenActivity extends Activity {
             in.skipBytes(16);                          // pixel format: we keep the server's (BGRA)
             in.skipBytes(in.readInt());                // name
             send(new byte[]{2, 0, 0, 2, 0, 0, 0, 0, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x21}); // raw, DesktopSize
-            allocate(fbW, fbH);
             message = null;
             request(false);
             int[] row = new int[0];
@@ -335,17 +335,22 @@ public class ScreenActivity extends Activity {
                     for (int r = 0; r < rects; r++) {
                         int x = in.readUnsignedShort(), y = in.readUnsignedShort();
                         int w = in.readUnsignedShort(), h = in.readUnsignedShort(), enc = in.readInt();
-                        if (enc == -223) { fbW = w; fbH = h; allocate(w, h); continue; }
+                        if (enc == -223) { fbW = w; fbH = h; continue; }
                         if (enc != 0) throw new IOException("encoding " + enc);
                         if (row.length < w) { row = new int[w]; bytes = new byte[w * 4]; }
+                        // An iPad drawing in 3D shows what the firmware and the start put on its plain screen until its
+                        // GPU's first frame: 0.3.146 was black all that while.
+                        boolean hidden = overlay && !starting();
+                        if (!hidden) allocate(fbW, fbH);
+                        Bitmap to = hidden ? null : frame;
                         for (int yy = 0; yy < h; yy++) {
                             in.readFully(bytes, 0, w * 4);
-                            if (overlay) continue; // the GPU view draws the Mac: this picture is never shown
+                            if (hidden) continue; // the GPU view draws the Mac: this picture is never shown
                             for (int i = 0; i < w; i++) {
                                 int b = bytes[i * 4] & 0xff, g = bytes[i * 4 + 1] & 0xff, rr = bytes[i * 4 + 2] & 0xff;
                                 row[i] = 0xff000000 | rr << 16 | g << 8 | b;
                             }
-                            synchronized (this) { if (frame != null) frame.setPixels(row, 0, w, x, y + yy, w, 1); }
+                            if (to != null && x + w <= to.getWidth() && y + yy < to.getHeight()) to.setPixels(row, 0, w, x, y + yy, w, 1);
                         }
                     }
                     postInvalidate();
@@ -361,7 +366,15 @@ public class ScreenActivity extends Activity {
             }
         }
 
-        private synchronized void allocate(int w, int h) {
+        /** An iPad with 3D graphics that has not drawn its first frame yet. */
+        private boolean starting() {
+            if (!overlay || !pad()) return false;
+            if (!drew) { try { int[] m = new int[3]; GpuView.nativeReimsMode(m); drew = m[2] != 0; } catch (Throwable ignored) { drew = true; } }
+            return !drew;
+        }
+        private volatile boolean drew;
+
+        private void allocate(int w, int h) {
             if (frame == null || frame.getWidth() != w || frame.getHeight() != h)
                 frame = Bitmap.createBitmap(Math.max(w, 1), Math.max(h, 1), Bitmap.Config.ARGB_8888);
         }
@@ -371,10 +384,12 @@ public class ScreenActivity extends Activity {
                     (byte) (fbW >> 8), (byte) fbW, (byte) (fbH >> 8), (byte) fbH});
         }
 
-        private synchronized void send(byte[] b) throws IOException {
-            if (out == null) throw new IOException("closed");
-            out.write(b);
-            out.flush();
+        private void send(byte[] b) throws IOException {
+            synchronized (sending) {
+                if (out == null) throw new IOException("closed");
+                out.write(b);
+                out.flush();
+            }
         }
 
         /* Input goes out from one thread, in the order it happened. (A thread per message let a key's
@@ -443,11 +458,13 @@ public class ScreenActivity extends Activity {
 
         @Override protected void onDraw(Canvas c) {
             if (!overlay) c.drawColor(Color.BLACK);
-            Bitmap f;
-            synchronized (this) { f = frame; }
+            boolean first = starting();
+            if (overlay && !first && frame != null) frame = null; // 22 MB, not needed again
+            Bitmap f = frame;
             layoutScreen();
+            if (first) { c.drawColor(Color.BLACK); postInvalidateDelayed(1000); } // looked at again: the GPU's first frame ends it
             if (f != null && message == null) {
-                if (!overlay) synchronized (this) { c.drawBitmap(f, null, dst, paint); }
+                if (!overlay || first) c.drawBitmap(f, null, dst, paint);
             } else if (overlay && message == null) {
                 // nothing yet: the GPU view shows what there is
             } else {

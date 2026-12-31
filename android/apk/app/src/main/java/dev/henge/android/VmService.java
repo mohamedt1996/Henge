@@ -587,6 +587,7 @@ public class VmService extends Service {
                 o.write(("\n=== " + String.join(" ", cmd.subList(3, cmd.size())) + "\n").getBytes(StandardCharsets.UTF_8));
             }
             process = pb.start();
+            if (!install) StallWatch.start(this);
             if (sound) new Thread(() -> playSound(log), "sound").start();
             if (!install) new Thread(() -> favourEngine(pidFile, log), "favour").start();
             if (!coreKeptNow.isEmpty()) new Thread(() -> coreWatch(pidFile, log, coreKeptNow), "core-watch").start();
@@ -747,7 +748,16 @@ public class VmService extends Service {
         File files = getFilesDir(), dir = ipadosDir(this), log = logFile(this), pidFile = new File(files, "engine.pid");
         String engine = getApplicationInfo().nativeLibraryDir + "/libhengevm.so";
         int uid = android.os.Process.myUid();
+        android.content.SharedPreferences prefs = getSharedPreferences("henge", MODE_PRIVATE);
+        // iPadOS, its GPU side and Android share what is left of the tablet: Android's idle apps give theirs back first
+        // (what Android itself does when it runs short, and it ended Henge first in 0.3.146).
+        DeviceCheck.sh(true, "am kill-all; true", 15);
         boolean gpu = ipadosGpu3d(this) && startIpadosGpu(dir, log);
+        String coreKept = "";
+        try { coreKept = coreTuning(log, !"off".equals(prefs.getString("coreTuning", "on")), false, cpus); }
+        catch (Exception e) { appendLog(log, "henge app: cores: left as they are: " + e); }
+        final String kept = coreKept;
+        pidFile.delete(); // the last engine's: favourEngine and coreWatch wait for this one's
         StringBuilder q = new StringBuilder();
         q.append("export HOME=").append(sq(files.getPath())).append(" TMPDIR=").append(sq(getCacheDir().getPath()))
          .append(" HENGE_PID=").append(sq(pidFile.getPath()))
@@ -770,10 +780,16 @@ public class VmService extends Service {
                         .getBytes(StandardCharsets.UTF_8));
             }
             process = pb.start();
+            StallWatch.start(this);
+            new Thread(() -> favourEngine(pidFile, log), "favour").start();
+            if (!kept.isEmpty()) new Thread(() -> coreWatch(pidFile, log, kept), "core-watch").start();
+            fullSpeed(log, "on".equals(prefs.getString("fullspeed", "off")));
             code = process.waitFor();
         } catch (Exception e) {
             appendLog(log, "henge app: could not start the engine: " + e);
         }
+        fullSpeed(log, false);
+        coreTuningBack(log, prefs);
         if (gpu) GpuView.nativeReimsStop();
         appendLog(log, "henge app: iPadOS: the engine exited (" + code + ")");
         exportLog(this);
@@ -1724,7 +1740,7 @@ public class VmService extends Service {
         }
     }
 
-    private static void appendLog(File log, String line) {
+    static void appendLog(File log, String line) {
         try (FileOutputStream o = new FileOutputStream(log, true)) {
             o.write((line + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) { }

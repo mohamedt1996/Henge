@@ -16,12 +16,15 @@ int hv_net_attach_board(int (*r)(const uint8_t *, uint32_t), void (*w)(void)) { 
 void hv_net_send(const uint8_t *f, uint32_t l) { (void)f; (void)l; }
 void hv_net_detach(void) {}
 void hv_net_poll(void) {}
+void hv_vm_set_this_cpu(int i) { (void)i; }
+void hv_host_cpu_thread(void) {}
 static void *frames(void *a);
 int dv_open(const char *dir, uint8_t *ram80000000, uint64_t ram_mb, int cpus, int *fds) {
     ncpu = cpus; win_size = (ram_mb << 20) - (WINDOW_PA - RAM_BASE); boot = ram80000000; win = boot + (WINDOW_PA - RAM_BASE);
     for (int i = 0; i < NSPI; i++) irq_fd[i] = fds[i] = spi_wanted(i) ? eventfd(0, EFD_NONBLOCK) : -1;
     if (blk_open(&vdev[0], 0, dir, "os.img", 1) || blk_open(&vdev[1], 1, dir, "systemos.img", 1) ||
         blk_open(&vdev[2], 2, dir, "data-store.img", 0) || blk_open(&vdev[3], 3, dir, "droidvm-disk.img", 1)) return -1;
+    conf_read(&vdev[3], ram_mb << 20);
     screen_w = 2048, screen_h = 2732;
     if (gpu_open()) return -1;
     input_open();

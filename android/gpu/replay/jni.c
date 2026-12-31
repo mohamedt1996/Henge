@@ -86,15 +86,17 @@ JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeReimsNativePointer(J
 #endif
 }
 
-/* The Mac's screen size, two ints (0s before the guest set it): the app maps touches and its pointer by it. */
+/* The Mac's screen size, two ints (0s before the guest set it), and a third where there is room: 1 once it has drawn: the app maps touches and its pointer by it. */
 JNIEXPORT void JNICALL Java_dev_henge_android_GpuView_nativeReimsMode(JNIEnv *env, jclass cls, jintArray wh) {
     (void)cls;
-    int m[2] = {0, 0};
+    int m[3] = {0, 0, 1};
 #ifdef HENGE_REIMS
     reims_host_mode(m);
+    m[2] = reims_host_drew();
 #endif
-    if (rgfx_host_running()) rgfx_host_mode(m);
-    if (wh && (*env)->GetArrayLength(env, wh) >= 2) (*env)->SetIntArrayRegion(env, wh, 0, 2, m);
+    if (rgfx_host_running()) rgfx_host_mode(m), m[2] = 1;
+    int n = wh ? (*env)->GetArrayLength(env, wh) : 0;
+    if (n >= 2) (*env)->SetIntArrayRegion(env, wh, 0, n >= 3 ? 3 : 2, m);
 }
 
 /* The Mac's pointer glyph for Android's pointer: premultiplied RGBA when it changed since knownSeq, else

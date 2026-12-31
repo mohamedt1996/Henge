@@ -11,6 +11,8 @@ static uint8_t nat_sent[2048], nat_wait[4][2048];
 static uint32_t nat_sent_len, nat_sent_n, nat_len[4], nat_head, nat_tail;
 int hv_net_attach_board(int (*receive)(const uint8_t *, uint32_t), void (*wake)(void)) { nat_receive = receive, nat_wake = wake; return 0; }
 void hv_net_detach(void) {}
+void hv_vm_set_this_cpu(int i) { (void)i; }
+void hv_host_cpu_thread(void) {}
 void hv_net_send(const uint8_t *f, uint32_t len) { memcpy(nat_sent, f, nat_sent_len = len), nat_sent_n++; }
 void hv_net_poll(void) {
     while (nat_head != nat_tail && nat_receive(nat_wait[nat_head % 4], nat_len[nat_head % 4])) nat_head++;
@@ -353,6 +355,81 @@ static void small_pages(void) {
     win = was, win_size = was_size;
 }
 
+/* A disk request in scattered pieces, straight to and from the guest's memory, and the boot disk's settings laid over. */
+static uint8_t disk(int in, uint64_t sector, const uint32_t *part, int parts) {
+    static uint16_t idx;
+    const uint64_t q = G(0x200000);
+    if (!vdev[0].q[0].ready) {
+        wr(0, 0x38, 16), wr(0, 0x80, (uint32_t)q), wr(0, 0x90, (uint32_t)(q + 0x1000)), wr(0, 0xa0, (uint32_t)(q + 0x1800));
+        wr(0, 0x44, 1), wr(0, 0x70, 7);
+        idx = 0;
+    }
+    struct { uint32_t type, reserved; uint64_t sector; } h = {in ? 0 : 1, 0, sector};
+    memcpy(gptr(G(0x210000), 16), &h, 16);
+    desc(q, 0, G(0x210000), 16, 1, 1);
+    uint64_t at = 0x220000;
+    for (int i = 0; i < parts; i++, at += 0x10000) desc(q, (uint16_t)(i + 1), G(at), part[i], in ? 3 : 1, (uint16_t)(i + 2));
+    *(uint8_t *)gptr(G(0x211000), 1) = 0xff;
+    desc(q, (uint16_t)(parts + 1), G(0x211000), 1, 2, 0);
+    uint16_t *av = gptr(q + 0x1000, 64), *us = gptr(q + 0x1800, 8);
+    av[2 + idx % 16] = 0, av[1] = ++idx;
+    wr(0, 0x50, 0);
+    CHECK(us[1] == idx && rd(0, 0x60) == 1);
+    wr(0, 0x64, 1);
+    CHECK(rd(0, 0x60) == 0);
+    return *(uint8_t *)gptr(G(0x211000), 1);
+}
+static void disks(void) {
+    static const char toml[] = "version = 1\n[boot]\ntimeout = 3\n[[entry]]\nid = \"xnu\"\nargs = \"debug=1 -v\"\n[[entry]]\nid = \"reset\"\n"
+                               "title = \"Restart\"\ntype = \"action\"\n[[entry]]\nid = \"shutdown\"\n";
+    static const char want[] = "version = 1\n[boot]\ntimeout = 1\n[[entry]]\nid = \"xnu\"\nargs = \"memorystatus_pressure_threshold_mb=459 debug=1 -v\"\n"
+                               "[[entry]]\nid = \"shutdown\"\n";
+    char dir[] = "/tmp/hengeXXXXXX", path[64];
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(path, sizeof path, "%s/d", dir);
+    int fd = open(path, O_RDWR | O_CREAT, 0600);
+    static uint8_t img[64 * 512];
+    for (size_t i = 0; i < sizeof img; i++) img[i] = (uint8_t)(i * 7 + i / 512);
+    memset(img + 5120, 0, 4096), memcpy(img + 5120, toml, sizeof toml - 1);
+    CHECK(pwrite(fd, img, sizeof img, 0) == (ssize_t)sizeof img);
+    close(fd);
+    CHECK(blk_open(&vdev[0], 0, dir, "d", 0) == 0);
+    CHECK(disk(1, 3, (uint32_t[3]){512, 1024, 512}, 3) == 0);
+    CHECK(!memcmp(gptr(G(0x220000), 512), img + 1536, 512) && !memcmp(gptr(G(0x230000), 1024), img + 2048, 1024) &&
+          !memcmp(gptr(G(0x240000), 512), img + 3072, 512));
+    CHECK(disk(1, 63, (uint32_t[1]){1024}, 1) == 0); /* past the end: zeros */
+    CHECK(!memcmp(gptr(G(0x220000), 512), img + 63 * 512, 512) && *(uint8_t *)gptr(G(0x220200), 1) == 0);
+    conf_read(&vdev[0], 3066ull << 20);
+    CHECK(disk(1, 9, (uint32_t[2]){700, 2884}, 2) == 0); /* from before the settings to after them, cut inside */
+    uint8_t *got = malloc(3584);
+    memcpy(got, gptr(G(0x220000), 700), 700), memcpy(got + 700, gptr(G(0x230000), 2884), 2884);
+    memcpy(img + 5120, want, sizeof want - 1);
+    memset(img + 5120 + sizeof want - 1, '\n', sizeof toml - sizeof want);
+    CHECK(!memcmp(got, img + 9 * 512, 3584));
+    memset(gptr(G(0x220000), 1024), 0x5a, 1024);
+    CHECK(disk(0, 20, (uint32_t[1]){1024}, 1) == 0);
+    fd = open(path, O_RDONLY);
+    CHECK(pread(fd, got, 1536, 20 * 512) == 1536 && got[0] == 0x5a && got[1023] == 0x5a && got[1024] == img[22 * 512]);
+    close(fd), free(got), unlink(path), rmdir(dir);
+    conf_len = 0;
+}
+
+/* The part of the reserve past the iPad's RAM: given back, then whole again. */
+static void tail(void) {
+    int fd = (int)syscall(SYS_memfd_create, "t", 3u);
+    CHECK(ftruncate(fd, 8 << 20) == 0);
+    uint8_t *p = mmap(NULL, 8 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    memset(p, 1, 8 << 20);
+    struct stat st;
+    fcntl(fd, 1033, 2 | 4);
+    tail_give(fd, 4 << 20, 8 << 20);
+    fstat(fd, &st);
+    CHECK(st.st_blocks * 512 == 4 << 20 && st.st_size == 8 << 20 && p[0] == 1 && p[(4 << 20) - 1] == 1);
+    tail_take();
+    CHECK(tail_fd < 0);
+    munmap(p, 8 << 20), close(fd);
+}
+
 int main(void) {
     for (int i = 0; i < NSPI; i++) irq_fd[i] = -1;
     win_size = 16u << 20;
@@ -371,6 +448,8 @@ int main(void) {
     reserve();
     small_pages();
     net();
+    disks();
+    tail();
     printf(bad ? "test_droidvm: %d failed\n" : "test_droidvm: ok\n", bad);
     return bad != 0;
 }

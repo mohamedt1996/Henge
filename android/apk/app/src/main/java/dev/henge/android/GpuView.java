@@ -17,7 +17,11 @@ public class GpuView extends SurfaceView implements SurfaceHolder.Callback {
         try { System.loadLibrary("hengegpu"); loaded = true; } catch (Throwable t) { loaded = false; }
     }
 
-    private long handle;
+    private volatile long handle;
+    /* The native side's calls, in order, off the UI thread: making the Vulkan device, and waiting for a frame in the
+       drawing before the screen goes, took as long as the GPU and the tablet's memory made them ("isn't responding"). */
+    private static final java.util.concurrent.ExecutorService NATIVE = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean started;
 
     GpuView(Context c) {
         super(c);
@@ -31,23 +35,33 @@ public class GpuView extends SurfaceView implements SurfaceHolder.Callback {
     }
 
     void start() {
-        if (!loaded || handle != 0) return;
+        if (!loaded || started) return;
+        started = true;
         Context c = getContext();
         String link = new File(VmService.macDir(c), "gpu.link").getPath();
         String tool = c.getApplicationInfo().nativeLibraryDir + "/libair2spv.so";
-        handle = nativeStart(link, tool, cacheDir(c).getPath());
-        if (getHolder().getSurface() != null && getHolder().getSurface().isValid()) nativeSurface(handle, getHolder().getSurface());
+        String cache = cacheDir(c).getPath();
+        NATIVE.execute(() -> handle = nativeStart(link, tool, cache));
+        if (getHolder().getSurface() != null && getHolder().getSurface().isValid()) surface(getHolder().getSurface());
     }
 
     void stop() {
-        if (handle == 0) return;
-        nativeStop(handle);
-        handle = 0;
+        if (!started) return;
+        started = false;
+        NATIVE.execute(() -> { long h = handle; handle = 0; if (h != 0) nativeStop(h); });
     }
 
-    @Override public void surfaceCreated(SurfaceHolder h) { if (handle != 0) nativeSurface(handle, h.getSurface()); }
-    @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) { if (handle != 0) nativeSurface(handle, h.getSurface()); }
-    @Override public void surfaceDestroyed(SurfaceHolder h) { if (handle != 0) nativeSurface(handle, null); }
+    private java.util.concurrent.Future<?> surface(android.view.Surface s) {
+        return NATIVE.submit(() -> { long h = handle; if (h != 0 && (s == null || s.isValid())) nativeSurface(h, s); });
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder h) { if (started) surface(h.getSurface()); }
+    @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) { if (started) surface(h.getSurface()); }
+    /** Android wants the surface's last use over before this returns: a second and a half at most. */
+    @Override public void surfaceDestroyed(SurfaceHolder h) {
+        if (!started) return;
+        try { surface(null).get(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) { }
+    }
 
     static native long nativeStart(String linkPath, String air2spvPath, String cacheDir);
     static native void nativeSurface(long handle, Object surface);
@@ -90,7 +104,7 @@ public class GpuView extends SurfaceView implements SurfaceHolder.Callback {
     }
     /** Settings > Mouse: Android's pointer: the Mac's pointer left out of the frames (Android draws it). */
     static native void nativeReimsNativePointer(boolean on);
-    /** The Mac's screen size as the guest set it (two ints, 0s before it has). */
+    /** The Mac's screen size as the guest set it (two ints, 0s before it has); a third int: 1 once it has drawn. */
     static native void nativeReimsMode(int[] wh);
     /** The Mac's pointer glyph when it changed since knownSeq (premultiplied RGBA), else null; meta gets
      *  {seq, width, height, hot x, hot y, shown}. */
