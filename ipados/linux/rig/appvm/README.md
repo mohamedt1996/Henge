@@ -10,3 +10,5 @@ the tablet runs but Gunyah and the 3D GPU. The other rig uses QEMU's devices, so
 - `run.sh RAM_MB`: `DV_DIR` holds the app's iPadOS files. `runshim.sh`: the boot shim too, with `el2.S` answering as the
   resource manager does (the second request refused once). The screen is written to `f.raw` every 10 s.
 - `bt.py`: which firmware driver CPU 0 is in.
+- `patch.py` (started beside `run.sh`, with the other rig's symbol scripts): without it launchd hangs on QEMU's CPU, a fault of
+  the emulator's alone. `shot.py`: `f.raw` as a picture. 188ba43 reached the Apple logo here (4 CPUs, 3 GB, about 6 minutes).
