@@ -751,6 +751,7 @@ public class VmService extends Service {
         StringBuilder q = new StringBuilder();
         q.append("export HOME=").append(sq(files.getPath())).append(" TMPDIR=").append(sq(getCacheDir().getPath()))
          .append(" HENGE_PID=").append(sq(pidFile.getPath()))
+         .append(" HENGE_APP_UID=").append(uid) // gpu.reims, made by root, becomes the app's (hv_android_share_with_app)
          .append(" GLIBC_TUNABLES=glibc.pthread.rseq=0; cd ").append(sq(files.getPath()))
          .append(" && ulimit -s 65520 2>/dev/null; touch engine.root; ")
          .append(sq(engine)).append(" --machine ipados --ipados-dir ").append(sq(dir.getPath()))
