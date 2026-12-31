@@ -361,6 +361,10 @@ int main(void) {
     input_open();
     CHECK(net_open() == 0);
     gpu();
+    /* the firmware's driver leaves a queue's size unsaid: it has the largest */
+    wr(GPU_SLOT, 0x70, 0), wr(GPU_SLOT, 0x30, 0), wr(GPU_SLOT, 0x38, 0), wr(GPU_SLOT, 0x44, 1);
+    CHECK(vdev[GPU_SLOT].q[0].num == GPU_QMAX);
+    wr(GPU_SLOT, 0x70, 0);
     input();
     pvg();
     tree();

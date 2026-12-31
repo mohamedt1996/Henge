@@ -70,6 +70,11 @@ pseudo-unprotected VM, so the payload boots unchanged:
 - The tree has no `/reserved-memory`. The resource manager looks for memory it was given at each address named there and
   refuses the start without it (its source, `patch_resmem_nodes`); the tree named DroidVM's hand-over page at 0x80400000, which
   this VM never has. 0.3.143 and 0.3.144 ended there on the tablet: "RM rejected message 56000004. Error: 2", "No such device".
+- 0.3.145 on the tablet: the VM started and the firmware printed its first line, then nothing: its virtio-gpu driver leaves
+  the queue's size unsaid (0), which must mean the largest, as in crosvm and QEMU. Found by putting this file's devices, tree
+  and the APK's firmware behind QEMU's memory map (`ipados/linux/rig/appvm/`), which stops at the same line; fixed, the
+  same machine starts iPadOS's kernel and launchd. The other run of that log stopped in the shim (piece 11, error 6): Gunyah
+  reads a request written with the MMU off through a stale cache line; see `accept` in `host/droidvm_shim.S`.
 - Devices answered from MMIO exits: four 16550 COM ports and a PL011 (console, to the log), a PL031
   clock, ten virtio-mmio windows (SPI 7..16). Slots 0-3: `os.img`, `systemos.img`, the Data store
   (the first writable disk, which DarwinBoot names the Data store), the payload disk. Slot 4: the screen (virtio-gpu, 2D

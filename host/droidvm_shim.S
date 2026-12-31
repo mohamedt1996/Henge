@@ -195,9 +195,16 @@ mfnone:
     mov  x30, x19
     ret
 
-/* ---- MEM_ACCEPT of one piece: x13 handle, x14 address, x15 size; x0 = 0 accepted (host/gunyah_shim.S's). */
+/* ---- MEM_ACCEPT of one piece: x13 handle, x14 address, x15 size; x0 = 0 accepted (host/gunyah_shim.S's).
+   Uses x19 for its return. The request is written with the MMU off, straight to memory, and Gunyah reads it through its own cache: its copy
+   (hyp/mem/useraccess, copy_from_translated_pa) cleans the lines but does not invalidate them, so a line left there by
+   the piece before is read again. The buffer lay across two lines: a new handle with the old piece's address (refused
+   NORESOURCE) or size (ARGUMENT_INVALID: 0.3.145's run 2, piece 11, the only one of another size; the Mac's 0.3.86).
+   So the buffer has lines of its own, and they are dropped from the caches before and after each write. */
 accept:
+    mov  x19, x30
     adr  x5, shim_rmbuf
+    bl   rmclean
     movz w0, #0x0121
     movk w0, #0x0002, lsl #16
     str  w0, [x5, #0]
@@ -219,6 +226,7 @@ accept:
     lsr  x0, x15, #32
     str  w0, [x5, #40]
     str  wzr, [x5, #44]
+    bl   rmclean
     movz x0, #0x801b                    /* MSGQ_SEND */
     movk x0, #0xc600, lsl #16
     mov  x1, x26
@@ -237,18 +245,31 @@ accept:
     mov  x3, #240
     hvc  #0
     cbnz x0, 2f
+    bl   rmclean
     ldrb w0, [x5, #1]
     and  w0, w0, #3
     cmp  w0, #2                         /* a reply */
     b.ne 2f
     ldr  w0, [x5, #8]                   /* its error code */
     str  x0, [x9, #0x18]
-    ret
+    ret  x19
 2:  subs x12, x12, #1
     b.ne 1b
     movn x0, #0
     str  x0, [x9, #0x18]
 9:  mov  x0, #1
+    ret  x19
+
+/* x5 the buffer: its 256 bytes out of every cache. Keeps all but x7, x8. */
+rmclean:
+    dsb  sy
+    mov  x7, x5
+    add  x8, x5, #256
+1:  dc   civac, x7
+    add  x7, x7, #64
+    cmp  x7, x8
+    b.lo 1b
+    dsb  sy
     ret
 
 /* ---- the resource manager's message queue in the tree at x20: x28 = 1, x26/x27 its capabilities (gunyah_shim.S's). */
@@ -493,6 +514,7 @@ hv_droidvm_shim_params:
     .quad 0                             /* the hand-over page (droidvm.c fills these in) */
     .quad 0                             /* the device tree */
     .quad 0                             /* the firmware's entry */
+    .balign 64
 shim_rmbuf:
     .fill 256, 1, 0
 
