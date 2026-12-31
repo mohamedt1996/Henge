@@ -16,7 +16,6 @@ open('rig.dts', 'w').write(f'''/dts-v1/;
 chosen {{ bootargs="panic=-1 console=ttyAMA0"; stdout-path="/pl011@9000000"; droidvm,smbios-processor-version="Qualcomm Snapdragon"; kaslr-seed=<0x12345678 0x9abcdef0>; rng-seed=<1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16>; }};
 config {{ kernel-address=<{base:#x}>; kernel-size=<0x400000>; }};
 memory {{ device_type="memory"; reg=<{cells(base)} {cells(size)}>; }};
-reserved-memory {{ #address-cells=<2>; #size-cells=<2>; ranges; shim_handoff@80400000 {{ compatible="droidvm,shim-handoff"; reg=<0 0x80400000 0 0x200000>; no-map; }}; }};
 cpus {{ #address-cells=<1>; #size-cells=<0>; {cpus} }};
 gic: intc {{ compatible="arm,gic-v3"; #interrupt-cells=<3>; interrupt-controller; reg=<0 0x8000000 0 0x10000 0 0x80a0000 0 {0x20000*n:#x}>; #address-cells=<2>; #size-cells=<2>; }};
 timer {{ compatible="arm,armv8-timer"; interrupts=<1 13 0xf08 1 14 0xf08 1 11 0xf08 1 10 0xf08>; always-on; }};

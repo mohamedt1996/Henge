@@ -210,11 +210,11 @@ static uint64_t pvg_seen(int device, int write, uint64_t off, uint64_t v, unsign
 static int tree_has(const uint8_t *t, size_t n, const char *s) { return memmem(t, n, s, strlen(s) + 1) != NULL; }
 static void pvg(void) {
     static uint8_t tree[DTB_MAX];
-    size_t n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30, 1);
+    size_t n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30, 0);
     CHECK(n && !tree_has(tree, n, "paravirtualizedgraphics,gpu") && !tree_has(tree, n, "bell-14") && !spi_wanted(PVG_SPI0));
     CHECK(mmio(PVG_PA + 0x1008, 0, 0, 4) == 0);
     pvg_mmio = pvg_seen;
-    n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30, 1);
+    n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30, 0);
     CHECK(n && tree_has(tree, n, "gfx@30200000") && tree_has(tree, n, "paravirtualizedgraphics,gpu"));
     CHECK(tree_has(tree, n, "iosurface-mapper@30210000") && tree_has(tree, n, "paravirtualizedgraphics,iosurface"));
     CHECK(tree_has(tree, n, "bell-14") && tree_has(tree, n, "bell-15"));
@@ -292,18 +292,19 @@ static const uint8_t *tree_prop(const uint8_t *t, const char *want, uint32_t *le
     }
 }
 static void tree(void) {
-    static uint8_t t[DTB_MAX];
+    static uint8_t t[1 << 20];
     uint32_t l = 0;
     for (uint64_t gb = 1; gb <= 6; gb++) {
         uint64_t ram = ram_fit(gb << 30);
         CHECK(!(ram & (TWO_MB - 1)) && ram <= ONE_CELL_MAX && (gb > 3 || ram == gb << 30) && ram > (gb > 3 ? 4080ull << 20 : 0));
-        CHECK(build_dtb(t, sizeof t, 1 << 20, ram, 1) > 0);
+        CHECK(build_dtb(t, sizeof t, 1 << 20, ram, 0) > 0);
         const uint8_t *v = tree_prop(t, "size-max", &l);
         CHECK(v && l == 4 && BE(v) == ram);
     }
-    CHECK(build_dtb(t, sizeof t, 1 << 20, 4ull << 30, 2) > 0);
-    const uint8_t *v = tree_prop(t, "size-max", &l);
-    CHECK(v && l == 8 && BE(v) == 1 && BE(v + 4) == 0);
+    /* A child of /reserved-memory with no memory behind it is refused at the start; the devices are left out of a bare tree. */
+    size_t n = build_dtb(t, sizeof t, 1 << 20, 3ull << 30, 0), m = build_dtb(t + (512 << 10), 512 << 10, 1 << 20, 3ull << 30, 1);
+    CHECK(!tree_has(t, n, "reserved-memory") && tree_has(t, n, "rtc@2000") && tree_has(t, n, "config"));
+    CHECK(m && m < n && !tree_has(t + (512 << 10), m, "rtc@2000") && !tree_has(t + (512 << 10), m, "virtio,mmio") && tree_has(t + (512 << 10), m, "rm-rpc"));
 }
 
 /* henge-reserve, played by a thread: its memory is what the machine gets, cleared; without it, -1. */

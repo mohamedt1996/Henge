@@ -7,7 +7,7 @@
 
    Memory, as DroidVM's pseudo-unprotected VMs have it (crosvm aarch64/src/lib.rs, hypervisor/src/gunyah):
      0x80000000  4 MB, lent before the start: the boot shim (droidvm_shim.S) at its base, the device tree at +2 MB
-     0x80400000  2 MB, the shim's hand-over (reserved in the tree; nothing is mapped there in this VM, see HANDOFF_PA)
+     0x80400000  2 MB, crosvm's hand-over page; nothing in this VM, nor in its tree (see build_dtb and HANDOFF_PA)
      0x80600000  the window, the guest's RAM: the UEFI firmware written at its base, shared after the start through
                  DroidVM's /dev/gunyah_share in pieces the shim accepts, then given to the firmware as /memory
    Devices (all below 1 GB, the resource manager's MMIO range): GICv3 and the timer are Gunyah's; the four 16550 COM
@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -76,8 +77,7 @@ struct ghsm_share_blob { int32_t vm_fd; uint32_t label, flags, mem_handle; uint6
 #define RAM_BASE 0x80000000ull
 #define BOOT_SIZE 0x400000ull      /* the shim, then the tree (crosvm's AARCH64_SHIM_BOOT_REGION_SIZE) */
 #define DTB_OFF 0x200000ull
-#define DTB_MAX 0x200000ull
-#define RESERVED_HANDOFF 0x80400000ull /* crosvm's hand-over page: reserved in the tree as DroidVM's VMs have it */
+#define DTB_MAX 0x100000ull        /* as the Mac's VM and the probe have it */
 #define WINDOW_PA 0x80600000ull    /* where the firmware runs (the tree's /config kernel-address) */
 /* The shim's hand-over page here: an MMIO page (every load exits to this file), below 1 GB where the resource manager
    sends faults to the host. Unused in DroidVM's layout (between the virtio windows and the redistributors). */
@@ -1094,7 +1094,7 @@ static int spi_wanted(int spi) {
 }
 static int spi_level(int spi) { return spi >= VIRTIO_SPI0 && spi < VIRTIO_SPI0 + NVIRTIO; }
 
-static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_t size_max, int cells) {
+static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_t size_max, int bare) {
     static Fdt f;
     memset(&f, 0, sizeof f);
     const uint32_t GIC = 1;
@@ -1116,10 +1116,12 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
     prop_u32s(&f, "rng-seed", seed + 2, 64);
     end(&f);
 
-    begin(&f, "config");
-    prop_u32(&f, "kernel-address", (uint32_t)WINDOW_PA);
-    prop_u32(&f, "kernel-size", (uint32_t)((payload_size + 0xfffff) & ~0xfffffull));
-    end(&f);
+    if (!bare) {
+        begin(&f, "config");
+        prop_u32(&f, "kernel-address", (uint32_t)WINDOW_PA);
+        prop_u32(&f, "kernel-size", (uint32_t)((payload_size + 0xfffff) & ~0xfffffull));
+        end(&f);
+    }
 
     /* The boot region only: the shim points this range at the window once it has accepted it (droidvm_shim.S). One
        node named `memory` and nothing more: the resource manager fails the tree for any other (host/gunyah.c). */
@@ -1128,17 +1130,10 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
     prop_reg(&f, RAM_BASE, BOOT_SIZE);
     end(&f);
 
-    begin(&f, "reserved-memory");
-    prop_u32(&f, "#address-cells", 2);
-    prop_u32(&f, "#size-cells", 2);
-    prop(&f, "ranges", NULL, 0);
-    snprintf(n, sizeof n, "shim_handoff@%llx", (unsigned long long)RESERVED_HANDOFF);
-    begin(&f, n);
-    prop_str(&f, "compatible", "droidvm,shim-handoff");
-    prop_reg(&f, RESERVED_HANDOFF, WINDOW_PA - RESERVED_HANDOFF);
-    prop(&f, "no-map", NULL, 0);
-    end(&f);
-    end(&f);
+    /* No /reserved-memory: the resource manager looks for memory it was given at each address named there and, finding
+       none, refuses the start with NORESOURCE (its source, 2023: patch_resmem_nodes in vm_creation.c; the tablet's
+       "RM rejected message 56000004. Error: 2", which Linux calls "No such device"). DroidVM's crosvm shares its
+       hand-over page at 0x80400000 before the start and names it; here nothing is there and nothing uses it. */
 
     begin(&f, "cpus");
     prop_u32(&f, "#address-cells", 1);
@@ -1177,7 +1172,7 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
 
     static const uint16_t coms[4] = {0x3f8, 0x2f8, 0x3e8, 0x2e8};
     static const uint32_t com_spi[4] = {0, 2, 0, 2};
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; !bare && i < 4; i++) {
         snprintf(n, sizeof n, "U6_16550A@%x", coms[i]);
         begin(&f, n);
         prop_str(&f, "compatible", "ns16550a");
@@ -1188,15 +1183,17 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
         end(&f);
     }
 
-    begin(&f, "pl011@6000");
-    prop(&f, "compatible", "arm,pl011\0arm,sbsa-uart", 24);
-    prop_reg(&f, PL011_PA, 0x1000);
-    uint32_t uirq[3] = {0, PL011_SPI, 1};
-    prop_u32s(&f, "interrupts", uirq, 3);
-    prop_u32(&f, "current-speed", 115200);
-    end(&f);
+    if (!bare) {
+        begin(&f, "pl011@6000");
+        prop(&f, "compatible", "arm,pl011\0arm,sbsa-uart", 24);
+        prop_reg(&f, PL011_PA, 0x1000);
+        uint32_t uirq[3] = {0, PL011_SPI, 1};
+        prop_u32s(&f, "interrupts", uirq, 3);
+        prop_u32(&f, "current-speed", 115200);
+        end(&f);
+    }
 
-    for (int i = 0; i < NVIRTIO; i++) {
+    for (int i = 0; !bare && i < NVIRTIO; i++) {
         snprintf(n, sizeof n, "virtio_mmio@%llx", (unsigned long long)(VIRTIO_BASE + VIRTIO_STRIDE * i));
         begin(&f, n);
         prop_str(&f, "compatible", "virtio,mmio");
@@ -1208,7 +1205,7 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
     }
 
     /* The paravirtual GPU: DarwinBoot makes /arm-io/gfx and /arm-io/iosurface-mapper of these (ipados/linux/gpu). */
-    for (int i = 0; pvg_mmio && i < 2; i++) {
+    for (int i = 0; !bare && pvg_mmio && i < 2; i++) {
         snprintf(n, sizeof n, "%s@%llx", i ? "iosurface-mapper" : "gfx", (unsigned long long)(PVG_PA + PVG_SIZE * i));
         begin(&f, n);
         prop_str(&f, "compatible", i ? "paravirtualizedgraphics,iosurface" : "paravirtualizedgraphics,gpu");
@@ -1223,21 +1220,23 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
     prop_str(&f, "method", "hvc");
     end(&f);
 
-    begin(&f, "pclk@3M");
-    prop_u32(&f, "#clock-cells", 0);
-    prop_str(&f, "compatible", "fixed-clock");
-    prop_u32(&f, "clock-frequency", 3141592);
-    prop_u32(&f, "phandle", 0x18);
-    end(&f);
-    begin(&f, "rtc@2000");
-    prop_str(&f, "compatible", "arm,primecell");
-    prop_u32(&f, "arm,primecell-periphid", 0x41030);
-    prop_reg(&f, PL031_PA, 0x1000);
-    uint32_t rirq[3] = {0, PL031_SPI, 1};
-    prop_u32s(&f, "interrupts", rirq, 3);
-    prop_u32(&f, "clocks", 0x18);
-    prop_str(&f, "clock-names", "apb_pclk");
-    end(&f);
+    if (!bare) {
+        begin(&f, "pclk@3M");
+        prop_u32(&f, "#clock-cells", 0);
+        prop_str(&f, "compatible", "fixed-clock");
+        prop_u32(&f, "clock-frequency", 3141592);
+        prop_u32(&f, "phandle", 0x18);
+        end(&f);
+        begin(&f, "rtc@2000");
+        prop_str(&f, "compatible", "arm,primecell");
+        prop_u32(&f, "arm,primecell-periphid", 0x41030);
+        prop_reg(&f, PL031_PA, 0x1000);
+        uint32_t rirq[3] = {0, PL031_SPI, 1};
+        prop_u32s(&f, "interrupts", rirq, 3);
+        prop_u32(&f, "clocks", 0x18);
+        prop_str(&f, "clock-names", "apb_pclk");
+        end(&f);
+    }
 
     begin(&f, "gunyah-vm-config");
     prop_str(&f, "image-name", "crosvm-vm");
@@ -1250,14 +1249,8 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
     prop_u32(&f, "#size-cells", 2);
     uint32_t base[2] = {(uint32_t)(RAM_BASE >> 32), (uint32_t)RAM_BASE};
     prop_u32s(&f, "base-address", base, 2);
-    /* One cell, as Henge's Mac VM and the probe have it, which the tablet starts: the node above says no #size-cells.
-       Two is DroidVM's crosvm's form; with it the first tablet runs ended at GH_VM_START, "No such device". */
-    if (cells == 1) {
-        prop_u32(&f, "size-max", (uint32_t)size_max);
-    } else {
-        uint32_t sm[2] = {(uint32_t)(size_max >> 32), (uint32_t)size_max};
-        prop_u32s(&f, "size-max", sm, 2);
-    }
+    /* One cell, as Henge's Mac VM and the probe have it: the node above says no #size-cells. */
+    prop_u32(&f, "size-max", (uint32_t)size_max);
     end(&f);
     begin(&f, "interrupts");
     prop_u32(&f, "config", GIC);
@@ -1480,10 +1473,11 @@ static void vm_drop(void) {
     vm_fd = -1;
 }
 
-/* A VM made and started with `size_max` of room above RAM_BASE, said in `cells` cells: 0, or -1 with nothing left of
-   it. No RAM is in it yet, so a refusal costs nothing. Its boot region is new each time and stays (4 MB): the kernel
-   may still be taking the last one's back. */
-static int vm_start(int dev, uint64_t fw_len, uint64_t size_max, int cells) {
+/* A VM made and started with `size_max` of room above RAM_BASE: 0, or -1 with nothing left of it. `bare`: its tree has
+   only the kinds of nodes the Mac's has, which the tablet starts; it cannot run iPadOS, but tells where a refusal lies.
+   No RAM is in it yet, so a refusal costs nothing. Its boot region is new each time and stays (4 MB): the kernel may still
+   be taking the last one's back. */
+static int vm_start(int dev, uint64_t fw_len, uint64_t size_max, int bare) {
     vm_fd = ioctl(dev, GH_CREATE_VM, 0);
     if (vm_fd < 0) { say("creating the VM: %s", strerror(errno)); return -1; }
     boot = mmap(NULL, BOOT_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
@@ -1492,11 +1486,11 @@ static int vm_start(int dev, uint64_t fw_len, uint64_t size_max, int cells) {
     memcpy(boot, hv_droidvm_shim_start, shim_len);
     uint64_t params[3] = {HANDOFF_PA, RAM_BASE + DTB_OFF, WINDOW_PA};
     memcpy(boot + (hv_droidvm_shim_params - hv_droidvm_shim_start), params, sizeof params);
-    size_t dtb_len = build_dtb(boot + DTB_OFF, DTB_MAX, fw_len, size_max, cells);
+    size_t dtb_len = build_dtb(boot + DTB_OFF, DTB_MAX, fw_len, size_max, bare);
     if (!dtb_len) { say("the device tree is too big"); goto no; }
     clean(boot, BOOT_SIZE);
-    say("the VM: boot region %#llx (4 MB, lent: shim %zu bytes, tree %zu bytes), RAM up to %#llx (size-max in %s)",
-        (unsigned long long)RAM_BASE, shim_len, dtb_len, (unsigned long long)(RAM_BASE + size_max), cells == 1 ? "one cell" : "two cells");
+    say("the VM: boot region %#llx (4 MB, lent: shim %zu bytes, tree %zu bytes), RAM up to %#llx%s",
+        (unsigned long long)RAM_BASE, shim_len, dtb_len, (unsigned long long)(RAM_BASE + size_max), bare ? " (a tree without the devices, to find what is refused)" : "");
     struct gh_userspace_memory_region r = {.label = 0, .flags = GH_MEM_R | GH_MEM_W | GH_MEM_X, .guest_phys_addr = RAM_BASE,
                                            .memory_size = BOOT_SIZE, .userspace_addr = (uintptr_t)boot};
     if (ioctl(vm_fd, GH_VM_ANDROID_LEND_USER_MEM, &r) < 0) { say("lending the boot region: %s", strerror(errno)); goto no; }
@@ -1540,6 +1534,31 @@ no:
 
 static void on_sigusr(int sig) { (void)sig; }
 
+/* A vCPU that runs on without an exit keeps its CPU from Android, and Gunyah's watchdog then resets the tablet (the Mac's
+   first hand-over, host/gunyah.c 0.3.77-0.3.78, 0.3.103): one inside GH_VCPU_RUN for 20 ms or more is called back by a
+   signal, and its thread yields. An exit that comes back with the signal is handled all the same (below). */
+static uint64_t run_since[MAX_CPUS];
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+static void *kick_thread(void *unused) {
+    (void)unused;
+    while (!stop_req) {
+        usleep(2000);
+        uint64_t now = now_ns();
+        for (int i = 0; i < ncpu; i++) {
+            uint64_t t = __atomic_load_n(&run_since[i], __ATOMIC_ACQUIRE);
+            if (!t || now < t + 20000000ull) continue;
+            pthread_mutex_lock(&kill_mu);
+            if (vcpu_alive[i]) pthread_kill(vcpu_tid[i], SIGUSR1);
+            pthread_mutex_unlock(&kill_mu);
+        }
+    }
+    return NULL;
+}
+
 static void *vcpu_thread(void *arg) {
     int id = (int)(intptr_t)arg;
     struct gh_vcpu_run *r = run[id];
@@ -1550,15 +1569,21 @@ static void *vcpu_thread(void *arg) {
     uint64_t exits = 0;
     while (!stop_req) {
         r->exit_reason = GH_VCPU_EXIT_UNKNOWN;
+        __atomic_store_n(&run_since[id], now_ns(), __ATOMIC_RELEASE);
         int rc = ioctl(vcpu_fd[id], GH_VCPU_RUN, 0);
+        int err = errno;
+        __atomic_store_n(&run_since[id], 0, __ATOMIC_RELEASE);
         if (rc < 0) {
-            if (errno != EINTR && errno != EAGAIN) {
-                say("running vCPU %d failed: %s", id, strerror(errno));
+            if (err != EINTR && err != EAGAIN) {
+                say("running vCPU %d failed: %s", id, strerror(err));
                 end_reason = -1;
                 break;
             }
             /* An exit the driver filled in before the signal is still an exit (host/gunyah.c 0.3.101). */
-            if (r->exit_reason != GH_VCPU_EXIT_MMIO && r->exit_reason != GH_VCPU_EXIT_STATUS) continue;
+            if (r->exit_reason != GH_VCPU_EXIT_MMIO && r->exit_reason != GH_VCPU_EXIT_STATUS) {
+                sched_yield();
+                continue;
+            }
         }
         if (r->exit_reason == GH_VCPU_EXIT_MMIO) {
             unsigned len = r->mmio.len > 8 ? 8 : r->mmio.len;
@@ -1678,10 +1703,13 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     /* Again: the app's GPU maps the RAM too since, and Android moves pages (0.3.138: 348 MB fell into 4 KB ones). */
     if (ram_ready(kind, nch) != 0) { free(kind); return -1; }
     clean_window();
-    /* One cell first; then DroidVM's two, with room for the RAM alone. */
-    if (vm_start(dev, fw_len, ram, 1) != 0) {
-        say("again, with size-max as DroidVM writes it");
-        if (vm_start(dev, fw_len, (ram + (256ull << 20) - 1) & ~((256ull << 20) - 1), 2) != 0) { free(kind); return -1; }
+    if (vm_start(dev, fw_len, ram, 0) != 0) {
+        if (vm_start(dev, fw_len, ram, 1) == 0) {
+            say("without the devices in its tree the VM starts: one of them is what Gunyah refuses");
+            vm_drop();
+        } else say("without the devices in its tree the VM is refused too");
+        free(kind);
+        return -1;
     }
     say("the VM started: sharing its RAM");
 
@@ -1730,8 +1758,11 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     for (int i = 0; i < ncpu; i++)
         if (pthread_create(&vcpu_tid[i], &attr, vcpu_thread, (void *)(intptr_t)i) == 0) vcpu_alive[i] = 1;
     pthread_mutex_unlock(&kill_mu);
+    pthread_t kicker;
+    int kicking = pthread_create(&kicker, &attr, kick_thread, NULL) == 0;
     say("running: the shim, then the UEFI firmware, UniXNU and DarwinBoot, then the kernel");
     for (int i = 0; i < ncpu; i++) pthread_join(vcpu_tid[i], NULL);
+    if (kicking) pthread_join(kicker, NULL);
     hv_net_detach();
     for (int i = 0; i < NVIRTIO; i++)
         if (vdev[i].device_id && !vdev[i].readonly) fdatasync(vdev[i].fd);

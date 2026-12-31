@@ -66,9 +66,10 @@ pseudo-unprotected VM, so the payload boots unchanged:
 - The window is henge-reserve's memory (Settings > Gunyah memory), as the Mac's RAM is: Gunyah takes 2 MB pages, and an Android
   that has run a while gave 88 of 4090 MB in them. Sharing 4 KB pages stops the tablet (at about 56 MB of them), so a
   machine without enough 2 MB pages is refused before it starts. With less reserved than asked, iPadOS gets what is there.
-- At most 4094 MB: `size-max` in the tree is one 32-bit cell, as in the Mac's VM. The first tablet runs (0.3.143) gave it in
-  DroidVM's two cells and ended at `GH_VM_START` with "No such device"; that this was the reason is likely, not proven. If one
-  cell is refused, the engine tries two in the same run and logs the kernel's own lines.
+- At most 4094 MB: `size-max` in the tree is one 32-bit cell, as in the Mac's VM.
+- The tree has no `/reserved-memory`. The resource manager looks for memory it was given at each address named there and
+  refuses the start without it (its source, `patch_resmem_nodes`); the tree named DroidVM's hand-over page at 0x80400000, which
+  this VM never has. 0.3.143 and 0.3.144 ended there on the tablet: "RM rejected message 56000004. Error: 2", "No such device".
 - Devices answered from MMIO exits: four 16550 COM ports and a PL011 (console, to the log), a PL031
   clock, ten virtio-mmio windows (SPI 7..16). Slots 0-3: `os.img`, `systemos.img`, the Data store
   (the first writable disk, which DarwinBoot names the Data store), the payload disk. Slot 4: the screen (virtio-gpu, 2D
