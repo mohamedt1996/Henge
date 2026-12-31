@@ -382,7 +382,7 @@ static uint8_t disk(int in, uint64_t sector, const uint32_t *part, int parts) {
 static void disks(void) {
     static const char toml[] = "version = 1\n[boot]\ntimeout = 3\n[[entry]]\nid = \"xnu\"\nargs = \"debug=1 -v\"\n[[entry]]\nid = \"reset\"\n"
                                "title = \"Restart\"\ntype = \"action\"\n[[entry]]\nid = \"shutdown\"\n";
-    static const char want[] = "version = 1\n[boot]\ntimeout = 1\n[[entry]]\nid = \"xnu\"\nargs = \"memorystatus_pressure_threshold_mb=459 debug=1 -v\"\n"
+    static const char want[] = "version = 1\n[boot]\ntimeout = 1\n[[entry]]\nid = \"xnu\"\nargs = \"memorystatus_pressure_threshold_mb=459 slto_us=30000000 debug=1 -v\"\n"
                                "[[entry]]\nid = \"shutdown\"\n";
     char dir[] = "/tmp/hengeXXXXXX", path[64];
     CHECK(mkdtemp(dir) != NULL);

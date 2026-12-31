@@ -1000,6 +1000,10 @@ static int blk_open(Vdev *d, int slot, const char *dir, const char *file, int ro
      memory in it). Below that much free memory it ends services over their soft limits. With 3 GB that is reached a minute
      into the first start, and it ended lsd (over 16 MB while it registers iPadOS's apps), again and again (0.3.146 on the
      tablet), so the first start could never finish. 15% of the RAM is XNU's own default.
+   - slto_us: how long a CPU waits for a kernel spin lock before the kernel gives up (a panic): 30 s, not half a second. A vCPU
+     that holds one can be off its core for longer than that, where the tablet is busy or short of memory (seen in the
+     emulator, twice). The disk's own arguments (tlto_us=0, ml-timeout-lock-panic-scale) cover the other kinds of lock.
+     DarwinBoot takes 1023 bytes of arguments; the disk has 915.
    - the menu waits 1 second, not 3. */
 static void conf_read(Vdev *d, uint64_t ram) {
     static const char head[] = "version = 1\n[boot]";
@@ -1012,7 +1016,7 @@ static void conf_read(Vdev *d, uint64_t ram) {
         memcpy(old, f, 4096), old[4096] = 0;
         size_t len = strnlen(old, 4096);
         char *args = strstr(old, "args = \""), *cut = strstr(old, "[[entry]]\nid = \"reset\""), *next = cut ? strstr(cut + 9, "[[entry]]") : NULL;
-        int n = snprintf(add, sizeof add, "memorystatus_pressure_threshold_mb=%llu ", (unsigned long long)((ram >> 20) * 15 / 100));
+        int n = snprintf(add, sizeof add, "memorystatus_pressure_threshold_mb=%llu slto_us=30000000 ", (unsigned long long)((ram >> 20) * 15 / 100));
         if (args && cut > args && next && next - cut >= n && len < 4096 && !strstr(old, "memorystatus_pressure_threshold_mb")) {
             size_t a = (size_t)(args + 8 - old), c = (size_t)(cut - old), e = (size_t)(next - old);
             memset(conf_new, '\n', sizeof conf_new);
