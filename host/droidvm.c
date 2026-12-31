@@ -923,7 +923,11 @@ static uint64_t virtio_rw(Vdev *d, uint64_t off, uint64_t v, int wr) {
     case 0x024: d->gfsel = (uint32_t)v; break;
     case 0x030: d->qsel = (uint32_t)v; break;
     case 0x038: if (q && v && v <= d->qmax && !(v & (v - 1))) q->num = (uint32_t)v; break;
-    case 0x044: if (q) { q->ready = v & 1; if (!q->ready) q->last_avail = 0; } break;
+    case 0x044:
+        /* A queue whose size the driver never sets has the largest, as in crosvm and QEMU: the firmware's virtio-gpu driver
+           writes 0 there, and waited for its first command for ever (0.3.145 on the tablet: silent after its first line). */
+        if (q) { q->ready = v & 1; if (!q->ready) q->last_avail = 0; else if (!q->num) q->num = d->qmax; }
+        break;
     case 0x050: if (d->status & 4) vq_notify(d, (uint32_t)v); break;
     case 0x064: d->isr &= ~(uint32_t)v; break;
     case 0x070:
