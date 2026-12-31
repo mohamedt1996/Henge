@@ -15,9 +15,10 @@
    Interrupts reach the guest through one Gunyah doorbell per SPI (an irqfd each), as in Henge's Mac path.
 
    Here: the disks (virtio-blk), the serial console to the log, the screen (virtio-gpu's 2D commands, which iPadOS draws on
-   the CPU for), a touch screen and a keyboard (virtio-input), all on virtio-mmio. Not yet: the network, sound, and the
-   GPU's native context. */
+   the CPU for), a touch screen and a keyboard (virtio-input), the network (virtio-net on the Mac's NAT, net_slirp.c), all
+   on virtio-mmio. Not yet: sound, and the GPU's native context. */
 #include "droidvm.h"
+#include "net_slirp.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -805,11 +806,61 @@ void hv_droidvm_key(int code, int down) { /* a Linux input code */
     pthread_mutex_unlock(&dev_mu);
 }
 
+/* ---- virtio-net on the NAT the Mac uses (net_slirp.c): DHCP, and DNS through the tablet ----
+   Queue 0 receives, queue 1 sends; every frame has a 12-byte header, all zero but the buffer count. */
+#define NET_SLOT 7
+#define NET_HDR 12
+static uint8_t net_frame[65550];
+
+/* A frame for the guest; 0 when it has no buffer for it now. dev_mu held (hv_net_poll). */
+static int net_receive(const uint8_t *frame, uint32_t len) {
+    Vdev *d = &vdev[NET_SLOT];
+    Seg seg[8];
+    uint16_t head;
+    int n;
+    if (!vq_pop(d, &d->q[0], &head, seg, 8, &n)) return 0;
+    uint8_t hdr[NET_HDR] = {[10] = 1};
+    uint32_t put = 0;
+    if (n > 0 && chain_bytes(seg, n, 1) >= NET_HDR + (uint64_t)len) /* else: too small for it, dropped */
+        put = chain_copy(seg, n, 1, 0, hdr, NET_HDR) + chain_copy(seg, n, 1, NET_HDR, (void *)(uintptr_t)frame, len);
+    vq_push(&d->q[0], head, put);
+    vq_interrupt(d, &d->q[0]);
+    return 1;
+}
+static void net_wake(void) {
+    pthread_mutex_lock(&dev_mu);
+    hv_net_poll();
+    pthread_mutex_unlock(&dev_mu);
+}
+static void net_send(Vdev *d) {
+    Seg seg[8];
+    uint16_t head;
+    int n, any = 0;
+    while (vq_pop(d, &d->q[1], &head, seg, 8, &n)) {
+        uint32_t len = n > 0 ? chain_copy(seg, n, 0, NET_HDR, net_frame, sizeof net_frame) : 0;
+        if (len >= 14) hv_net_send(net_frame, len);
+        vq_push(&d->q[1], head, 0);
+        any = 1;
+    }
+    if (any) vq_interrupt(d, &d->q[1]);
+}
+static int net_open(void) {
+    if (hv_net_attach_board(net_receive, net_wake) != 0) return -1;
+    static const uint8_t mac[6] = {0x02, 0x00, 0x00, 0xaa, 0xbb, 0x01}; /* the one the board's network service names */
+    Vdev *d = &vdev[NET_SLOT];
+    d->slot = NET_SLOT, d->name = "network", d->device_id = 1, d->qmax = QMAX, d->fd = -1;
+    d->features = VIRTIO_F_VERSION_1 | (1ull << 5) /* MAC */;
+    memcpy(d->config, mac, sizeof mac);
+    return 0;
+}
+
 /* A doorbell of queue `n`; dev_mu held. */
 static void vq_notify(Vdev *d, uint32_t n) {
     if (d->device_id == 2 && n == 0) vq_process(d);
     else if (d->device_id == 16 && n == 0) pthread_cond_signal(&gpu_kick);
     else if (d->device_id == 16 && n == 1) gpu_cursor(d);
+    else if (d->device_id == 1 && n == 0) hv_net_poll();
+    else if (d->device_id == 1 && n == 1) net_send(d);
     else if (d->slot == TOUCH_SLOT && n == 0) touch_flush();
     else if (d->slot == KEY_SLOT && n == 0) key_flush();
 }
@@ -1422,6 +1473,8 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     input_open();
     say("screen: %ux%u offered; touch screen and keyboard", screen_w, screen_h);
     for (int i = KEY_SLOT + 1; i < NVIRTIO; i++) vdev[i].slot = i; /* present in the tree, no device yet (device ID 0) */
+    if (net_open() == 0) say("network: the tablet's connection, shared as with the Mac (DHCP)");
+    else say("network: not started; iPadOS runs without it");
 
     int gs = open("/dev/gunyah_share", O_RDWR | O_CLOEXEC);
     if (gs < 0) { say("/dev/gunyah_share: %s (the henge-gunyah Magisk module loads DroidVM's gunyah-host-share)", strerror(errno)); return -1; }
@@ -1539,6 +1592,7 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     pthread_mutex_unlock(&kill_mu);
     say("running: the shim, then the UEFI firmware, UniXNU and DarwinBoot, then the kernel");
     for (int i = 0; i < ncpu; i++) pthread_join(vcpu_tid[i], NULL);
+    hv_net_detach();
     for (int i = 0; i < NVIRTIO; i++)
         if (vdev[i].device_id && !vdev[i].readonly) fdatasync(vdev[i].fd);
     say("the machine stopped (%s)", end_reason == 0 ? "powered off or stopped" : "an error: see above");
