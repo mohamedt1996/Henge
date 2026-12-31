@@ -1450,9 +1450,12 @@ public class VmService extends Service {
                 + "'allow untrusted_app_all henge_udmabuf chr_file { getattr open read write ioctl map }' >/dev/null 2>&1 "
                 + "&& chcon u:object_r:henge_udmabuf:s0 /dev/udmabuf || echo 'own SELinux type failed;'; "
                 + "chown " + uid + ":" + uid + " /dev/udmabuf; chmod 600 /dev/udmabuf; "
-                + "echo 8192 > /sys/module/udmabuf/parameters/list_limit; echo 256 > /sys/module/udmabuf/parameters/size_limit_mb; "
+                + "echo 65536 > /sys/module/udmabuf/parameters/list_limit; echo 256 > /sys/module/udmabuf/parameters/size_limit_mb; "
                 + "ls -lZ /dev/udmabuf; echo limits $(cat /sys/module/udmabuf/parameters/list_limit) pieces, "
                 + "$(cat /sys/module/udmabuf/parameters/size_limit_mb) MB; true").trim().replace('\n', ' ');
+        // What it is set to, for reims-vgpu, which may not read it there (android/gpu/reims/reims_dma_buf_kept.py).
+        java.util.regex.Matcher set = java.util.regex.Pattern.compile("limits ([0-9]+) pieces, ([0-9]+) MB").matcher(out);
+        try { if (set.find()) android.system.Os.setenv("HENGE_UDMABUF_LIMITS", set.group(1) + "," + set.group(2), true); } catch (Exception ignored) { }
         String opens;
         try {
             java.io.FileDescriptor fd = android.system.Os.open("/dev/udmabuf", android.system.OsConstants.O_RDWR, 0);

@@ -181,7 +181,17 @@ pub(super) fn limits() -> Limits {
     {
         return limits;
     }
-    let limits = host_limits();
+    let mut limits = host_limits();
+    // The app raised the two parameters as root and may not read them (SELinux): it says what it set
+    // (VmService.udmabuf). Without this the kernel's defaults, 1024 pieces and 64 MB, were taken for the
+    // limits, and an iPad's whole screen (10928 pieces) was copied before and after each use.
+    if let Some((pieces, megabytes)) = std::env::var("HENGE_UDMABUF_LIMITS").ok().and_then(|set| {
+        let (pieces, megabytes) = set.split_once(',')?;
+        Some((pieces.parse::<u64>().ok()?, megabytes.parse::<u64>().ok()?))
+    }) {
+        limits.pieces = pieces;
+        limits.bytes = megabytes << 20;
+    }
     *KEPT.lock() = Some((now, limits));
     limits
 }
