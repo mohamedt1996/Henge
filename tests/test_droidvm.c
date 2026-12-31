@@ -210,11 +210,11 @@ static uint64_t pvg_seen(int device, int write, uint64_t off, uint64_t v, unsign
 static int tree_has(const uint8_t *t, size_t n, const char *s) { return memmem(t, n, s, strlen(s) + 1) != NULL; }
 static void pvg(void) {
     static uint8_t tree[DTB_MAX];
-    size_t n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30);
+    size_t n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30, 1);
     CHECK(n && !tree_has(tree, n, "paravirtualizedgraphics,gpu") && !tree_has(tree, n, "bell-14") && !spi_wanted(PVG_SPI0));
     CHECK(mmio(PVG_PA + 0x1008, 0, 0, 4) == 0);
     pvg_mmio = pvg_seen;
-    n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30);
+    n = build_dtb(tree, sizeof tree, 1 << 20, 1ull << 30, 1);
     CHECK(n && tree_has(tree, n, "gfx@30200000") && tree_has(tree, n, "paravirtualizedgraphics,gpu"));
     CHECK(tree_has(tree, n, "iosurface-mapper@30210000") && tree_has(tree, n, "paravirtualizedgraphics,iosurface"));
     CHECK(tree_has(tree, n, "bell-14") && tree_has(tree, n, "bell-15"));
@@ -276,6 +276,82 @@ static void net(void) { /* as DroidVMVirtioNet.c drives it: one 2 KB buffer a fr
     CHECK(us[1] == 3 && nat_sent_n == 1);
 }
 
+/* The VM's tree: size-max in one cell (what the tablet's resource manager starts), and room for the whole window. */
+static const uint8_t *tree_prop(const uint8_t *t, const char *want, uint32_t *len) {
+#define BE(p) ((uint32_t)(p)[0] << 24 | (p)[1] << 16 | (p)[2] << 8 | (p)[3])
+    const uint8_t *p = t + BE(t + 8), *str = t + BE(t + 12);
+    for (;;) {
+        uint32_t k = BE(p);
+        p += 4;
+        if (k == 1) p += (strlen((const char *)p) + 4) & ~3ul;
+        else if (k == 3) {
+            *len = BE(p);
+            if (!strcmp((const char *)str + BE(p + 4), want)) return p + 8;
+            p += 8 + ((*len + 3) & ~3u);
+        } else if (k == 9) return NULL;
+    }
+}
+static void tree(void) {
+    static uint8_t t[DTB_MAX];
+    uint32_t l = 0;
+    for (uint64_t gb = 1; gb <= 6; gb++) {
+        uint64_t ram = ram_fit(gb << 30);
+        CHECK(!(ram & (TWO_MB - 1)) && ram <= ONE_CELL_MAX && (gb > 3 || ram == gb << 30) && ram > (gb > 3 ? 4080ull << 20 : 0));
+        CHECK(build_dtb(t, sizeof t, 1 << 20, ram, 1) > 0);
+        const uint8_t *v = tree_prop(t, "size-max", &l);
+        CHECK(v && l == 4 && BE(v) == ram);
+    }
+    CHECK(build_dtb(t, sizeof t, 1 << 20, 4ull << 30, 2) > 0);
+    const uint8_t *v = tree_prop(t, "size-max", &l);
+    CHECK(v && l == 8 && BE(v) == 1 && BE(v + 4) == 0);
+}
+
+/* henge-reserve, played by a thread: its memory is what the machine gets, cleared; without it, -1. */
+static void *reserver(void *arg) {
+    int s = *(int *)arg, c = accept(s, NULL, NULL), fd = (int)syscall(SYS_memfd_create, "r", 1u);
+    char cmd[8] = {0};
+    CHECK(read(c, cmd, 7) == 4 && !strcmp(cmd, "get\n") && ftruncate(fd, 8 << 20) == 0 && pwrite(fd, "old", 3, 4096) == 3);
+    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr h; } ctl = {{0}};
+    struct iovec io = {.iov_base = "ok 8388608 8\n", .iov_len = 13};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = ctl.b, .msg_controllen = sizeof ctl.b};
+    ctl.h.cmsg_level = SOL_SOCKET, ctl.h.cmsg_type = SCM_RIGHTS, ctl.h.cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(&ctl.h), &fd, sizeof fd);
+    CHECK(sendmsg(c, &m, 0) == 13);
+    close(c), close(fd);
+    return NULL;
+}
+static void reserve(void) {
+    uint64_t have = 0;
+    CHECK(reserve_get(&have) == -1);
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    memcpy(a.sun_path + 1, "henge-gunyah-ram", 16);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0), keep = -1;
+    CHECK(bind(s, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 17)) == 0 && listen(s, 1) == 0);
+    pthread_t t;
+    pthread_create(&t, NULL, reserver, &s);
+    int fd = reserve_get(&have);
+    pthread_join(t, NULL);
+    CHECK(fd >= 0 && have == 8 << 20);
+    uint8_t *p = map_ram(4 << 20, fd, &keep);
+    CHECK(p && keep == fd && !((uintptr_t)p & (TWO_MB - 1)) && !p[4096] && !p[4097]);
+    close(s);
+}
+
+/* RAM in 4 KB pages is refused before any of it is shared (this process's own memory: no 2 MB page seen without root). */
+static void small_pages(void) {
+    static uint8_t kind[64];
+    uint8_t *was = win;
+    uint64_t was_size = win_size;
+    win_size = 64 << 20;
+    win = mmap(NULL, win_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    setenv("HV_GUNYAH_MAX_SMALL_MB", "48", 1);
+    CHECK(ram_ready(kind, 32) == -1);
+    setenv("HV_GUNYAH_MAX_SMALL_MB", "64", 1);
+    CHECK(ram_ready(kind, 32) == 0);
+    munmap(win, win_size);
+    win = was, win_size = was_size;
+}
+
 int main(void) {
     for (int i = 0; i < NSPI; i++) irq_fd[i] = -1;
     win_size = 16u << 20;
@@ -286,6 +362,9 @@ int main(void) {
     gpu();
     input();
     pvg();
+    tree();
+    reserve();
+    small_pages();
     net();
     printf(bad ? "test_droidvm: %d failed\n" : "test_droidvm: ok\n", bad);
     return bad != 0;

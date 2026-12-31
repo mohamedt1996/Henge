@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,8 +34,10 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1091,7 +1094,7 @@ static int spi_wanted(int spi) {
 }
 static int spi_level(int spi) { return spi >= VIRTIO_SPI0 && spi < VIRTIO_SPI0 + NVIRTIO; }
 
-static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_t size_max) {
+static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_t size_max, int cells) {
     static Fdt f;
     memset(&f, 0, sizeof f);
     const uint32_t GIC = 1;
@@ -1247,9 +1250,10 @@ static size_t build_dtb(uint8_t *out, size_t cap, uint64_t payload_size, uint64_
     prop_u32(&f, "#size-cells", 2);
     uint32_t base[2] = {(uint32_t)(RAM_BASE >> 32), (uint32_t)RAM_BASE};
     prop_u32s(&f, "base-address", base, 2);
-    /* Two cells, as DroidVM's crosvm gives it (more than 4 GB); HV_DROIDVM_SIZE_ONE_CELL=1: one, as Henge's Mac VM. */
-    if (getenv("HV_DROIDVM_SIZE_ONE_CELL") && *getenv("HV_DROIDVM_SIZE_ONE_CELL") == '1') {
-        prop_u32(&f, "size-max", size_max > 0xfff00000ull ? 0xfff00000u : (uint32_t)size_max);
+    /* One cell, as Henge's Mac VM and the probe have it, which the tablet starts: the node above says no #size-cells.
+       Two is DroidVM's crosvm's form; with it the first tablet runs ended at GH_VM_START, "No such device". */
+    if (cells == 1) {
+        prop_u32(&f, "size-max", (uint32_t)size_max);
     } else {
         uint32_t sm[2] = {(uint32_t)(size_max >> 32), (uint32_t)size_max};
         prop_u32s(&f, "size-max", sm, 2);
@@ -1366,27 +1370,170 @@ static void clean_window(void) {
     for (int i = 0; i < nt; i++) pthread_join(t[i], NULL);
 }
 
-/* `keep`: where the memfd goes when another process maps the RAM too (the GPU's), else NULL and it is closed. */
-static uint8_t *map_ram(uint64_t size, int *keep) {
+#define TWO_MB (2ull << 20)
+#define ONE_CELL_MAX 0xfff00000ull /* the most room above RAM_BASE that one cell can say (whole MB) */
+
+/* The most RAM (from RAM_BASE, the window's end on 2 MB) for a machine asked to have `ram` bytes. */
+static uint64_t ram_fit(uint64_t ram) {
+    if (ram < (1ull << 30)) ram = 1ull << 30;
+    if (ram > ONE_CELL_MAX) ram = ONE_CELL_MAX;
+    return ram & ~(TWO_MB - 1);
+}
+
+/* henge-reserve's memory (android/tools/henge_reserve.c; devices/vmapple.c's reserve_get): its memfd, or -1. */
+static int reserve_get(uint64_t *size) {
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), fd = -1;
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    static const char name[] = "henge-gunyah-ram";
+    memcpy(a.sun_path + 1, name, sizeof name - 1);
+    if (s < 0 || connect(s, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + sizeof name)) < 0) {
+        if (s >= 0) close(s);
+        return -1;
+    }
+    char reply[128] = {0};
+    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr h; } ctl;
+    struct iovec io = {.iov_base = reply, .iov_len = sizeof reply - 1};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = ctl.b, .msg_controllen = sizeof ctl.b};
+    ssize_t n = write(s, "get\n", 4) == 4 ? recvmsg(s, &m, MSG_CMSG_CLOEXEC) : -1;
+    close(s);
+    for (struct cmsghdr *c = n > 0 ? CMSG_FIRSTHDR(&m) : NULL; c; c = CMSG_NXTHDR(&m, c))
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) memcpy(&fd, CMSG_DATA(c), sizeof fd);
+    unsigned long long have = 0;
+    if (fd >= 0 && sscanf(reply, "ok %llu", &have) != 1) { close(fd); return -1; }
+    *size = have;
+    return fd;
+}
+
+/* `reserve`: the memfd to use, else -1 and one is made. `keep`: where the memfd goes when another process maps the RAM
+   too (the GPU's), else NULL and it is closed. */
+static uint8_t *map_ram(uint64_t size, int reserve, int *keep) {
     put_file("/sys/kernel/mm/transparent_hugepage/shmem_enabled", "advise");
     put_file("/sys/kernel/mm/transparent_hugepage/defrag", "madvise");
-    int fd = (int)syscall(SYS_memfd_create, "henge-ipados-ram", 1u /* MFD_CLOEXEC */);
-    if (fd < 0 || ftruncate(fd, (off_t)size) != 0) { say("the RAM's memfd: %s", strerror(errno)); return NULL; }
+    int fd = reserve;
+    if (fd < 0) {
+        fd = (int)syscall(SYS_memfd_create, "henge-ipados-ram", 1u /* MFD_CLOEXEC */);
+        if (fd < 0 || ftruncate(fd, (off_t)size) != 0) { say("the RAM's memfd: %s", strerror(errno)); return NULL; }
+    }
     /* On a 2 MB boundary, so its pages can be 2 MB ones. */
-    uint8_t *span = mmap(NULL, size + (2u << 20), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *span = mmap(NULL, size + TWO_MB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (span == MAP_FAILED) { close(fd); return NULL; }
-    uint8_t *at = (uint8_t *)(((uintptr_t)span + (2u << 20) - 1) & ~(uintptr_t)((2u << 20) - 1));
+    uint8_t *at = (uint8_t *)(((uintptr_t)span + TWO_MB - 1) & ~(uintptr_t)(TWO_MB - 1));
     uint8_t *p = mmap(at, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
     if (keep && p != MAP_FAILED) *keep = fd;
     else close(fd);
     if (p == MAP_FAILED) { say("mapping the RAM: %s", strerror(errno)); return NULL; }
-    madvise(p, size, MADV_HUGEPAGE);
-    for (uint64_t o = 0; o < size; o += 4096) p[o] = 0; /* touched now: present and pinned before it is shared */
+    if (reserve >= 0) memset(p, 0, size); /* the last run's, of either system */
+    else {
+        madvise(p, size, MADV_HUGEPAGE);
+        for (uint64_t o = 0; o < size; o += 4096) p[o] = 0; /* touched now: present and pinned before it is shared */
+    }
     struct rlimit nolimit = {RLIM_INFINITY, RLIM_INFINITY};
     setrlimit(RLIMIT_MEMLOCK, &nolimit);
     if (mlock(p, size) != 0) say("locking the RAM: %s (it may be swapped)", strerror(errno));
-    for (uint64_t o = 0; o < size; o += 2u << 20) madvise(p + o, 2u << 20, 25 /* MADV_COLLAPSE */);
     return p;
+}
+
+/* Which pieces of the RAM are 2 MB pages, after putting the others into 2 MB pages; -1 when too much is left in 4 KB
+   ones. Sharing those stops the whole tablet: at 56 MB of them with macOS (host/gunyah.c 0.3.139). */
+static int ram_ready(uint8_t *kind, uint64_t nch) {
+    uint64_t huge = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        classify(kind, nch);
+        huge = 0;
+        for (uint64_t c = 0; c < nch; c++) huge += kind[c];
+        say("RAM: %llu of %llu MB in 2 MB pages", (unsigned long long)(huge * 2), (unsigned long long)(win_size >> 20));
+        if (huge == nch || pass == 3) break;
+        put_file("/proc/sys/vm/compact_memory", "1");
+        for (uint64_t c = 0; c < nch; c++) if (!kind[c]) madvise(win + c * TWO_MB, TWO_MB, 25 /* MADV_COLLAPSE */);
+    }
+    const char *ms = getenv("HV_GUNYAH_MAX_SMALL_MB");
+    uint64_t most = ms && *ms ? strtoull(ms, NULL, 10) : 48, small = (win_size >> 20) - huge * 2;
+    if (small <= most) return 0;
+    say("%llu MB of the RAM is in 4 KB pages, and Gunyah takes at most %llu MB of those safely (the tablet stops): not started. "
+        "In Henge, Gunyah memory: turn on Reserve at boot, restart the tablet, then run iPadOS",
+        (unsigned long long)small, (unsigned long long)most);
+    return -1;
+}
+
+/* ---- the VM up to its start ---- */
+
+/* The kernel's own lines about Gunyah since `fd` was put at the log's end: why the resource manager refused. */
+static void kmsg_say(int fd) {
+    char rec[2048];
+    ssize_t n;
+    for (int shown = 0; fd >= 0 && shown < 20;) {
+        n = read(fd, rec, sizeof rec - 1);
+        if (n < 0 && errno == EPIPE) continue; /* overwritten meanwhile: the next record */
+        if (n <= 0) break;
+        rec[n] = 0;
+        char *t = strchr(rec, ';'), *e = t ? strchr(t, '\n') : NULL;
+        if (!t) continue;
+        if (e) *e = 0;
+        if (strcasestr(t, "gunyah") || strcasestr(t, "gh_") || strcasestr(t, "RM ")) say("the kernel: %s", t + 1), shown++;
+    }
+}
+
+static void vm_drop(void) {
+    for (int i = 0; i < MAX_CPUS; i++) if (vcpu_fd[i] >= 0) close(vcpu_fd[i]), vcpu_fd[i] = -1;
+    for (int i = 0; i < NSPI; i++) if (irq_fd[i] >= 0) close(irq_fd[i]), irq_fd[i] = -1;
+    if (vm_fd >= 0) close(vm_fd);
+    vm_fd = -1;
+}
+
+/* A VM made and started with `size_max` of room above RAM_BASE, said in `cells` cells: 0, or -1 with nothing left of
+   it. No RAM is in it yet, so a refusal costs nothing. Its boot region is new each time and stays (4 MB): the kernel
+   may still be taking the last one's back. */
+static int vm_start(int dev, uint64_t fw_len, uint64_t size_max, int cells) {
+    vm_fd = ioctl(dev, GH_CREATE_VM, 0);
+    if (vm_fd < 0) { say("creating the VM: %s", strerror(errno)); return -1; }
+    boot = mmap(NULL, BOOT_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+    if (boot == MAP_FAILED) { say("mapping the boot region: %s", strerror(errno)); boot = NULL; goto no; }
+    size_t shim_len = (size_t)(hv_droidvm_shim_end - hv_droidvm_shim_start);
+    memcpy(boot, hv_droidvm_shim_start, shim_len);
+    uint64_t params[3] = {HANDOFF_PA, RAM_BASE + DTB_OFF, WINDOW_PA};
+    memcpy(boot + (hv_droidvm_shim_params - hv_droidvm_shim_start), params, sizeof params);
+    size_t dtb_len = build_dtb(boot + DTB_OFF, DTB_MAX, fw_len, size_max, cells);
+    if (!dtb_len) { say("the device tree is too big"); goto no; }
+    clean(boot, BOOT_SIZE);
+    say("the VM: boot region %#llx (4 MB, lent: shim %zu bytes, tree %zu bytes), RAM up to %#llx (size-max in %s)",
+        (unsigned long long)RAM_BASE, shim_len, dtb_len, (unsigned long long)(RAM_BASE + size_max), cells == 1 ? "one cell" : "two cells");
+    struct gh_userspace_memory_region r = {.label = 0, .flags = GH_MEM_R | GH_MEM_W | GH_MEM_X, .guest_phys_addr = RAM_BASE,
+                                           .memory_size = BOOT_SIZE, .userspace_addr = (uintptr_t)boot};
+    if (ioctl(vm_fd, GH_VM_ANDROID_LEND_USER_MEM, &r) < 0) { say("lending the boot region: %s", strerror(errno)); goto no; }
+    struct gh_vm_dtb_config dtb = {.guest_phys_addr = RAM_BASE + DTB_OFF, .size = DTB_MAX};
+    if (ioctl(vm_fd, GH_VM_SET_DTB_CONFIG, &dtb) < 0) { say("setting the device tree: %s", strerror(errno)); goto no; }
+
+    int bells = 0;
+    for (int spi = 0; spi < NSPI; spi++) {
+        if (!spi_wanted(spi)) continue;
+        int efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (efd < 0) { say("eventfd: %s", strerror(errno)); goto no; }
+        struct gh_fn_irqfd_arg a = {.fd = (uint32_t)efd, .label = (uint32_t)spi, .flags = spi_level(spi) ? GH_IRQFD_FLAGS_LEVEL : 0};
+        struct gh_fn_desc fn = {.type = GH_FN_IRQFD, .arg_size = sizeof a, .arg = (uintptr_t)&a};
+        if (ioctl(vm_fd, GH_VM_ADD_FUNCTION, &fn) < 0) {
+            say("doorbell for SPI %d: %s", spi, strerror(errno));
+            close(efd);
+            continue;
+        }
+        irq_fd[spi] = efd;
+        bells++;
+    }
+    say("%d interrupt doorbells", bells);
+    for (int i = 0; i < ncpu; i++) {
+        uint32_t id = (uint32_t)i;
+        struct gh_fn_desc fn = {.type = GH_FN_VCPU, .arg_size = sizeof id, .arg = (uintptr_t)&id};
+        vcpu_fd[i] = ioctl(vm_fd, GH_VM_ADD_FUNCTION, &fn);
+        if (vcpu_fd[i] < 0) { say("adding vCPU %d: %s", i, strerror(errno)); goto no; }
+    }
+    int km = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (km >= 0) lseek(km, 0, SEEK_END);
+    int rc = ioctl(vm_fd, GH_VM_START, 0);
+    if (rc < 0) say("starting the VM: %s", strerror(errno)), kmsg_say(km);
+    if (km >= 0) close(km);
+    if (rc >= 0) return 0;
+no:
+    vm_drop();
+    return -1;
 }
 
 /* ---- vCPUs ---- */
@@ -1477,8 +1624,11 @@ static int read_file(const char *path, uint8_t *to, uint64_t cap, uint64_t *len)
 
 int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     ncpu = cfg->ncpus < 1 ? 1 : cfg->ncpus > MAX_CPUS ? MAX_CPUS : cfg->ncpus;
-    uint64_t ram = (cfg->ram_mb ? cfg->ram_mb : 5120) << 20;
-    if (ram < (1ull << 30)) ram = 1ull << 30;
+    uint64_t ram = ram_fit((cfg->ram_mb ? cfg->ram_mb : 5120) << 20), have = 0;
+    /* The memory reserved at boot, as the Mac's: a machine asked to be bigger gets what is there. */
+    int reserve = reserve_get(&have);
+    if (reserve >= 0 && have < (1ull << 30)) { close(reserve); reserve = -1; }
+    if (reserve >= 0 && ram - (WINDOW_PA - RAM_BASE) > have) ram = ram_fit(have);
     win_size = ram - (WINDOW_PA - RAM_BASE);
     for (int i = 0; i < NSPI; i++) irq_fd[i] = -1;
     for (int i = 0; i < MAX_CPUS; i++) vcpu_fd[i] = -1;
@@ -1506,10 +1656,14 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     int dev = open("/dev/gunyah", O_RDWR | O_CLOEXEC);
     if (dev < 0) { say("/dev/gunyah: %s (it needs root)", strerror(errno)); return -1; }
 
-    say("preparing %llu MB of RAM", (unsigned long long)(win_size >> 20));
+    if (reserve >= 0) say("%llu MB of RAM from the %llu MB reserved for Gunyah", (unsigned long long)(win_size >> 20), (unsigned long long)(have >> 20));
+    else say("preparing %llu MB of RAM (none is reserved for Gunyah)", (unsigned long long)(win_size >> 20));
     int ram_fd = -1;
-    win = map_ram(win_size, cfg->gpu_create && cfg->gpu_mmio ? &ram_fd : NULL);
+    win = map_ram(win_size, reserve, cfg->gpu_create && cfg->gpu_mmio ? &ram_fd : NULL);
     if (!win) return -1;
+    uint64_t nch = win_size >> 21;
+    uint8_t *kind = calloc(nch, 1);
+    if (!kind || ram_ready(kind, nch) != 0) { free(kind); return -1; }
     if (ram_fd >= 0) {
         if (cfg->gpu_create(WINDOW_PA, win_size, ram_fd, pvg_raise)) pvg_mmio = cfg->gpu_mmio;
         else close(ram_fd);
@@ -1521,59 +1675,14 @@ int hv_droidvm_run(const HvDroidvmConfig *cfg) {
     if (read_file(path, win, 64ull << 20, &fw_len) != 0) { say("the UEFI firmware (edk2-gunyah.fd) could not be read"); return -1; }
     say("UEFI firmware: %llu KB at %#llx", (unsigned long long)(fw_len >> 10), (unsigned long long)WINDOW_PA);
 
-    vm_fd = ioctl(dev, GH_CREATE_VM, 0);
-    if (vm_fd < 0) { say("creating the VM: %s", strerror(errno)); return -1; }
-    boot = mmap(NULL, BOOT_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
-    if (boot == MAP_FAILED) { say("mapping the boot region: %s", strerror(errno)); return -1; }
-    size_t shim_len = (size_t)(hv_droidvm_shim_end - hv_droidvm_shim_start);
-    memcpy(boot, hv_droidvm_shim_start, shim_len);
-    uint64_t params[3] = {HANDOFF_PA, RAM_BASE + DTB_OFF, WINDOW_PA};
-    memcpy(boot + (hv_droidvm_shim_params - hv_droidvm_shim_start), params, sizeof params);
-    uint64_t size_max = (ram + (256ull << 20) - 1) & ~((256ull << 20) - 1);
-    size_t dtb_len = build_dtb(boot + DTB_OFF, DTB_MAX, fw_len, size_max);
-    if (!dtb_len) { say("the device tree is too big"); return -1; }
-    clean(boot, BOOT_SIZE);
-    say("the VM: boot region %#llx (4 MB, lent: shim %zu bytes, tree %zu bytes), RAM up to %#llx", (unsigned long long)RAM_BASE,
-        shim_len, dtb_len, (unsigned long long)(RAM_BASE + size_max));
-    struct gh_userspace_memory_region r = {.label = 0, .flags = GH_MEM_R | GH_MEM_W | GH_MEM_X, .guest_phys_addr = RAM_BASE,
-                                           .memory_size = BOOT_SIZE, .userspace_addr = (uintptr_t)boot};
-    if (ioctl(vm_fd, GH_VM_ANDROID_LEND_USER_MEM, &r) < 0) { say("lending the boot region: %s", strerror(errno)); return -1; }
-    struct gh_vm_dtb_config dtb = {.guest_phys_addr = RAM_BASE + DTB_OFF, .size = DTB_MAX};
-    if (ioctl(vm_fd, GH_VM_SET_DTB_CONFIG, &dtb) < 0) { say("setting the device tree: %s", strerror(errno)); return -1; }
-
-    int bells = 0;
-    for (int spi = 0; spi < NSPI; spi++) {
-        if (!spi_wanted(spi)) continue;
-        int efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (efd < 0) { say("eventfd: %s", strerror(errno)); return -1; }
-        struct gh_fn_irqfd_arg a = {.fd = (uint32_t)efd, .label = (uint32_t)spi, .flags = spi_level(spi) ? GH_IRQFD_FLAGS_LEVEL : 0};
-        struct gh_fn_desc fn = {.type = GH_FN_IRQFD, .arg_size = sizeof a, .arg = (uintptr_t)&a};
-        if (ioctl(vm_fd, GH_VM_ADD_FUNCTION, &fn) < 0) {
-            say("doorbell for SPI %d: %s", spi, strerror(errno));
-            close(efd);
-            continue;
-        }
-        irq_fd[spi] = efd;
-        bells++;
-    }
-    say("%d interrupt doorbells", bells);
-    for (int i = 0; i < ncpu; i++) {
-        uint32_t id = (uint32_t)i;
-        struct gh_fn_desc fn = {.type = GH_FN_VCPU, .arg_size = sizeof id, .arg = (uintptr_t)&id};
-        vcpu_fd[i] = ioctl(vm_fd, GH_VM_ADD_FUNCTION, &fn);
-        if (vcpu_fd[i] < 0) { say("adding vCPU %d: %s", i, strerror(errno)); return -1; }
-    }
-
-    /* Before the start: the window's pages present, in 2 MB pages where the kernel gave them, and in memory. */
-    uint64_t nch = win_size >> 21, huge = 0;
-    uint8_t *kind = calloc(nch ? nch : 1, 1);
-    if (!kind) return -1;
-    classify(kind, nch);
-    for (uint64_t c = 0; c < nch; c++) huge += kind[c];
-    say("RAM: %llu of %llu MB in 2 MB pages", (unsigned long long)(huge * 2), (unsigned long long)(win_size >> 20));
+    /* Again: the app's GPU maps the RAM too since, and Android moves pages (0.3.138: 348 MB fell into 4 KB ones). */
+    if (ram_ready(kind, nch) != 0) { free(kind); return -1; }
     clean_window();
-
-    if (ioctl(vm_fd, GH_VM_START, 0) < 0) { say("starting the VM: %s", strerror(errno)); free(kind); return -1; }
+    /* One cell first; then DroidVM's two, with room for the RAM alone. */
+    if (vm_start(dev, fw_len, ram, 1) != 0) {
+        say("again, with size-max as DroidVM writes it");
+        if (vm_start(dev, fw_len, (ram + (256ull << 20) - 1) & ~((256ull << 20) - 1), 2) != 0) { free(kind); return -1; }
+    }
     say("the VM started: sharing its RAM");
 
     /* The window, shared into the running VM in pieces (2 MB pages up to 256 MB, 4 KB pages up to 8 MB), each piece's

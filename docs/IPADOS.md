@@ -63,6 +63,12 @@ pseudo-unprotected VM, so the payload boots unchanged:
 - `0x80600000`: the RAM window. The firmware is written at its base; the window is shared after
   `GH_VM_START` through `/dev/gunyah_share`, the shim accepts each piece, points `/memory` at the
   window, and jumps to the firmware.
+- The window is henge-reserve's memory (Settings > Gunyah memory), as the Mac's RAM is: Gunyah takes 2 MB pages, and an Android
+  that has run a while gave 88 of 4090 MB in them. Sharing 4 KB pages stops the tablet (at about 56 MB of them), so a
+  machine without enough 2 MB pages is refused before it starts. With less reserved than asked, iPadOS gets what is there.
+- At most 4094 MB: `size-max` in the tree is one 32-bit cell, as in the Mac's VM. The first tablet runs (0.3.143) gave it in
+  DroidVM's two cells and ended at `GH_VM_START` with "No such device"; that this was the reason is likely, not proven. If one
+  cell is refused, the engine tries two in the same run and logs the kernel's own lines.
 - Devices answered from MMIO exits: four 16550 COM ports and a PL011 (console, to the log), a PL031
   clock, ten virtio-mmio windows (SPI 7..16). Slots 0-3: `os.img`, `systemos.img`, the Data store
   (the first writable disk, which DarwinBoot names the Data store), the payload disk. Slot 4: the screen (virtio-gpu, 2D
@@ -84,8 +90,7 @@ Stop sends SIGTERM; the engine flushes the Data disk and ends the VM.
 
 ## Environment switches
 
-- `HV_DROIDVM_SIZE_ONE_CELL=1`: `size-max` in one cell (as the Mac's VM) if the resource manager
-  refuses DroidVM's two-cell form.
+- `HV_GUNYAH_MAX_SMALL_MB` (48): the most RAM in 4 KB pages that is still shared, as for the Mac.
 
 Without a GPU, backboardd draws with CoreAnimation's software renderer, and its asynchronous layers fail an assertion there
 (`push_surface: found != slist->end ()`): opening Files ended backboardd and SpringBoard with it. The boot disk's kernel starts

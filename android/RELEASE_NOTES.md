@@ -1,4 +1,10 @@
-Henge runs Apple's systems on arm64 Android tablets: macOS, and now iPadOS 27.0.1. **Experimental pre-release. iPadOS has not been run on a tablet yet, only in an emulator on a PC.**
+Henge runs Apple's systems on arm64 Android tablets: macOS, and now iPadOS 27.0.1. **Experimental pre-release. iPadOS has not started on a tablet yet, only in an emulator on a PC.**
+
+### Fixed since v0.3.143
+The first run on a Xiaomi Pad 7 stopped before iPadOS started. These changes are for that, and are not yet tried on a tablet:
+- **"starting the VM: No such device"**: the virtual machine is now described the way the Mac's is, which starts on that tablet.
+- **iPadOS uses the memory reserved for Gunyah.** Turn on Reserve at boot (Settings, Gunyah memory) and restart the tablet first; without it iPadOS is refused, because sharing scattered memory can stop the whole tablet.
+- **"gpu.reims: Permission denied"**: the app can now open its 3D link to iPadOS.
 
 ### Downloads
 - **Henge-android-<version>.apk**: the app. Android 10 or later, arm64.
@@ -10,11 +16,12 @@ Henge runs Apple's systems on arm64 Android tablets: macOS, and now iPadOS 27.0.
 - **Internet** for iPadOS, on the same network path as the Mac. Henge's own device for it has passed only its unit test.
 
 ### What iPadOS needs
+- Memory reserved for it: Settings, Gunyah memory, Reserve at boot, then a restart. At most 4 GB.
 - A rooted tablet with Gunyah and the `gunyah-modules` Magisk module. The target is the Xiaomi Pad 7; nothing is known about others.
 - A boot disk (`droidvm-disk.img`), which is **not in this release** because it holds Apple's code. Build your own: `ipados/linux/README.md`, and `ipados/linux/gpu/README.md` for 3D.
 
 ### Known limits
-- iPadOS: Home Screen widgets are blank white, Weather stayed black without 3D, and Maps shows an empty screen in the emulator, which has no internet. Real speed is unknown. There is no sound.
+- iPadOS: Home Screen widgets are blank white, and Weather shows only its sky in the emulator, which has no internet. Boot disks built before this version leave Weather and Maps empty. Real speed is unknown. There is no sound.
 - macOS: what works and what doesn't is in `android/README.md`. It needs about 45 GB free, about 8 GB of RAM in the device, and hours to install.
 - Signed with a debug key.
 
