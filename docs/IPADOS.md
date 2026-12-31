@@ -97,3 +97,8 @@ The system disks' driver took a disk offline for good when one read passed 1 sec
 Another change is the boot argument `validation_disables=0x10` in `board.toml`: the kernel refuses stackshots. iPadOS's crash
 reporter takes one when a watchdog ends a program, and during one other CPUs could still run kernel code, which panicked the guest
 (`Assertion failed: not_in_kdp`). Crash reports then lack the stackshot. Why the CPUs are not held is not known.
+
+`locationd`, the location service, is off (`droidvm-disable-jobs` in `package/DroidVMBootArgs27.c`). In the emulator its own queues
+deadlock soon after it starts, and again after a restart, and an app that asks for its location permission (Weather, Maps) then waits
+forever with an empty window. With the service off the app is told at once, and Maps draws. Why it deadlocks is not known. To turn it
+on again, pass the list without `locationd` as a boot argument.

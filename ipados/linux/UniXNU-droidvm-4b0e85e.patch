@@ -151,3 +151,18 @@ index 07618cd..9665dac 100644
  late = OUT / 'NativeLegacyDisplay.late.o'
  run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
  
+diff --git a/package/DroidVMBootArgs27.c b/package/DroidVMBootArgs27.c
+index 7b90348..33c897c 100644
+--- a/package/DroidVMBootArgs27.c
++++ b/package/DroidVMBootArgs27.c
+@@ -11,7 +11,9 @@ char PE_builtin_boot_args[] =
+     // starting it again every 10 seconds: disabled, its Mach services are gone, and audiomxd's BTAudioHALPlugin reconnects from its
+     // connection's error handler at once, looking com.apple.BTAudioHALPlugin.xpc up about 1900 times a second, and launchd, which
+     // reads the password file for each failed lookup (no system-proxy persona), spent 90% of a CPU answering it.
+-    "droidvm-disable-jobs=watchdogd,identityservicesd,CommCenter,fairplayd.A2,accessoryupdaterd "
++    // Henge: and locationd: its own queues deadlock in dispatch_sync soon after it starts, after a restart too, and an app that asks for
++    // its location authorization (Weather, Maps) then waits on its main thread for good. Disabled, the app is told at once.
++    "droidvm-disable-jobs=watchdogd,identityservicesd,CommCenter,fairplayd.A2,accessoryupdaterd,locationd "
+     // the deletable system apps of the OS volume's staged_system_apps in /Applications (the bring-up patch's union) and lsd's
+     // first-boot semaphore that keeps them registered (DroidVMLaunchPolicy.c)
+     "owner-staged-apps=1 "
