@@ -281,7 +281,7 @@ public class MainActivity extends Activity {
     private static volatile String ipadosImporting, ipadosImportError;
     private static volatile long ipadosDone, ipadosTotal;
 
-    private int ipadosRamMb() { return prefs.getInt("ipadosRamMB", 4096); }
+    private int ipadosRamMb() { return Math.min(4096, prefs.getInt("ipadosRamMB", 4096)); } // more than 4 GB does not fit the VM (host/droidvm.c)
 
     private void ipados(LinearLayout page) {
         page.addView(gap(22));
@@ -369,8 +369,10 @@ public class MainActivity extends Activity {
             c.addView(primary("▶  Run", !busy, v -> launchIpados()));
             if (busy) { c.addView(gap(6)); c.addView(text("Stop the Mac first: one system runs at a time.", 13, DIM, false)); }
             c.addView(gap(10));
-            c.addView(choiceRow("Memory", new String[]{"3 GB", "4 GB", "5 GB", "6 GB"}, Math.max(0, Math.min(3, ipadosRamMb() / 1024 - 3)),
-                    i -> { prefs.edit().putInt("ipadosRamMB", (i + 3) * 1024).apply(); render(true); }));
+            c.addView(choiceRow("Memory", new String[]{"3 GB", "4 GB"}, Math.max(0, Math.min(1, ipadosRamMb() / 1024 - 3)),
+                    i -> { prefs.edit().putInt("ipadosRamMB", (i + 3) * 1024).apply(); reserveStatus = null; render(true); }));
+            c.addView(text("iPadOS needs memory reserved for it: in Settings, Gunyah memory, turn on Reserve at boot, then restart the tablet. "
+                    + "Without it iPadOS does not start. With less reserved than chosen here, it runs with what is reserved.", 13, DIM, false));
             if (GpuView.loaded) {
                 c.addView(choiceRow("Graphics", new String[]{"CPU", "3D (test)"}, VmService.ipadosGpu3d(this) ? 1 : 0,
                         i -> { prefs.edit().putString("ipadosGpu", i == 1 ? "reims" : "none").apply(); render(true); }));
@@ -1557,11 +1559,12 @@ public class MainActivity extends Activity {
         // 0.3.135: with Ambrosia, 256 MB more past the Mac's RAM, for the GPU memory test (in 2 MB pieces too).
         // 0.3.138: Settings > GPU device: Today's runtime: 1024 MB, the new GPU's own memory (android/pvg_reims.c).
         boolean rgfxMem = VmService.rgfxChosen(this);
-        int extra = rgfxMem ? 1024 : VmService.ambrosiaChosen(this) ? 256 : 0, mb = Math.min(ramMb(), 3072) + extra;
+        int extra = rgfxMem ? 1024 : VmService.ambrosiaChosen(this) ? 256 : 0,
+            mac = Math.min(ramMb(), 3072) + extra, mb = VmService.ipadosInstalled(this) ? Math.max(mac, ipadosRamMb()) : mac;
         String bin = getApplicationInfo().nativeLibraryDir + "/libghreserve.so";
-        c.addView(text("Gunyah takes the Mac's RAM only in 2 MB pieces, and Android's memory gets cut up as it runs. "
+        c.addView(text("Gunyah takes the Mac's (or iPadOS's) RAM only in 2 MB pieces, and Android's memory gets cut up as it runs. "
                 + "Reserving holds " + mb + " MB (the RAM setting, at most 3072" + (rgfxMem ? ", plus 1024 MB for today's runtime's GPU memory" : extra > 0 ? ", plus " + extra + " MB for Ambrosia's GPU memory test" : "")
-                + ") for the Mac, pinned: Android cannot use it "
+                + (mb > mac ? "; here iPadOS's Memory setting, which is more" : "") + "), pinned: Android cannot use it "
                 + "until you release it. Reserve at boot takes it right after the tablet starts, when it is whole "
                 + "(needs the henge-gunyah Magisk module, version 2).", 13, DIM, false));
         c.addView(gap(10));
@@ -1600,6 +1603,8 @@ public class MainActivity extends Activity {
         c.addView(link("Release (give it back to Android)", v -> shReserve(VmService.sq(bin) + " release")));
         c.addView(gap(8));
         boolean atBoot = st.contains("at boot: ") && !st.contains("at boot: off");
+        if (atBoot && !st.contains("at boot: " + mb + " MB"))
+            c.addView(text("The size at boot is another one than " + mb + " MB: turn it off and on to change it.", 13, WARN, false));
         c.addView(link(atBoot ? "Reserve at boot: on (turn off)" : "Reserve at boot: off (turn on, " + mb + " MB)", v -> shReserve(atBoot
                 ? "rm -f /data/adb/henge-gunyah/reserve.conf"
                 : "mkdir -p /data/adb/henge-gunyah && cp " + VmService.sq(bin) + " /data/adb/henge-gunyah/henge-reserve && chmod 755 "
